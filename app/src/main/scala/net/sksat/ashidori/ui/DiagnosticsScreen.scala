@@ -89,6 +89,8 @@ final class DiagnosticsScreen(act: MainActivity) extends Screen:
   private val tick: Runnable = () => { showDataStatus(); ticker.postDelayed(tick, 1000) }
   /** 信号機の電波 (also in the copied report). */
   private val picsPanel = PicsPanel(act, r => { sections("pics") = r; render() })
+  /** 端末内のデータ (also in the copied report). */
+  private val storagePanel = StorageUsagePanel(r => { sections("storage") = r; render() })
 
   val view: View =
     scroll(
@@ -96,6 +98,7 @@ final class DiagnosticsScreen(act: MainActivity) extends Screen:
         sectionHeader("記録の保存"),
         listGroup(savedRow, crashRow, pendingRow, reserveRow, kindRow, pressureRow, archiveRow, syncRow),
         repairCard,
+        storagePanel.view,
         picsPanel.view,
         card(
           text("記録データ", 16f, bold = true),
@@ -138,6 +141,7 @@ final class DiagnosticsScreen(act: MainActivity) extends Screen:
     showRecording()
     picsPanel.onShow()
     sections.clear()
+    storagePanel.refresh()
     sections("device") = device()
     sections("gnss") = gnss()
     sections("sensors") = sensors()
