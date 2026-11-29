@@ -16,10 +16,14 @@ import Ui.*
   */
 final class StorageUsagePanel(onReport: String => Unit)(using c: Ctx):
   private val bar = hbox()
+  // Not view.post: a view not attached (the screen left) would hold the result back.
+  private val main = android.os.Handler(android.os.Looper.getMainLooper)
   private val rows = vbox()
   private val totalRow = line(None, "合計", bold = true)
   private val freeRow = line(None, "端末の空き容量", bold = false)
-  @volatile private var running = false
+  // Main thread only: a measurement under way, and one asked for meanwhile.
+  private var running = false
+  private var again = false
 
   locally {
     bar.setLayoutParams(LinearLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, dp(10)).tap(_.setMargins(0, dp(10), 0, dp(6))))
@@ -40,19 +44,30 @@ final class StorageUsagePanel(onReport: String => Unit)(using c: Ctx):
     freeRow._1
   )
 
-  /** Measures again (unless a measurement is under way). */
+  /** Measures again (on the main thread); asked during a measurement, once more after it. */
   def refresh(): Unit =
-    if !running then
+    if running then again = true
+    else
       running = true
+      again = false
       AshidoriApp.io.execute { () =>
         val r = scala.util.Try(DataUsage.measure())
         r.failed.foreach(e => Log.w("data usage", e))
-        view.post { () =>
+        main.post { () =>
           running = false
-          r.foreach(show)
-          if r.isFailure then totalRow._2.setText("算出できません")
+          r.fold(_ => failed(), show)
+          if again then refresh()
         }
       }
+
+  /** Nothing of an earlier measurement stays beside the failure. */
+  private def failed(): Unit =
+    rows.removeAllViews()
+    bar.removeAllViews()
+    bar.setVisibility(View.GONE)
+    totalRow._2.setText("算出できません")
+    freeRow._2.setText("—")
+    onReport("failed")
 
   private def show(u: StorageUsage.Usage): Unit =
     rows.removeAllViews()
