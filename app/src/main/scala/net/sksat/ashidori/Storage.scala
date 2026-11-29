@@ -124,7 +124,7 @@ object Storage:
     import android.system.{ErrnoException, Os, OsConstants}
     private def dir = app.getFilesDir
     def file: File = File(dir, "emergency-reserve")
-    private def tmp = File(dir, "emergency-reserve.alloc")
+    def tmp: File = File(dir, "emergency-reserve.alloc")
     private var out: java.io.RandomAccessFile = null
 
     def free(): Long = Storage.free()
@@ -270,6 +270,42 @@ object Storage:
 
   /** 「空き容量不足（記録用の予備を除いて N MB 必要）」 */
   def shortage(need: Long): String = s"空き容量不足（記録用の予備を除いて ${math.max(1L, need / 1_000_000)} MB 必要）"
+
+/** What the app's data takes on the device, by category (端末診断「端末内
+  * のデータ」, [[ashidori.core.StorageUsage]]). Read only, off the main
+  * thread, without the logger's or maintenance's locks. Sizes are the
+  * blocks a file takes (as du counts them), else its length.
+  */
+object DataUsage:
+  import java.nio.file.Path
+  import StorageUsage.{Category, Place}
+
+  def places(): Seq[Place] =
+    val app = AshidoriApp.app
+    val db = app.getDatabasePath("ashidori.db")
+    val archive = AshidoriApp.archive.root
+    // MapLibre's ambient tile cache: mbgl-offline.db (and its journal) in its resources path.
+    val tiles = File(org.maplibre.android.storage.FileSource.getResourcesCachePath(app), "mbgl-offline.db")
+    def p(c: Category, f: File) = Place(c, f.toPath)
+    Seq("", "-wal", "-shm", "-journal").map(s => p(Category.Database, File(db.getPath + s))) ++
+      Seq(p(Category.Archive, archive), p(Category.Quarantine, File(archive, ArchiveStore.QuarantineDir)),
+        p(Category.Overflow, LoggerWrites.Overflow.dir), p(Category.Basemap, Basemap.store.root),
+        p(Category.Regions, Regions.root), p(Category.Venues, VenueData.store.root)) ++
+      Seq("", "-journal", "-wal", "-shm").map(s => p(Category.MapCache, File(tiles.getPath + s))) ++
+      Seq(Storage.ReserveFiles.file, Storage.ReserveFiles.tmp, Storage.ReserveFiles.markFile).map(p(Category.Reserve, _))
+
+  /** The app's directories: files, no_backup, cache and databases. */
+  def roots(): Seq[Path] =
+    val app = AshidoriApp.app
+    Seq(app.getFilesDir, app.getNoBackupFilesDir, app.getCacheDir, app.getDatabasePath("ashidori.db").getParentFile).map(_.toPath)
+
+  private def blocks(p: Path, a: java.nio.file.attribute.BasicFileAttributes): Long =
+    scala.util.Try(android.system.Os.lstat(p.toString).st_blocks * 512L).getOrElse(a.size)
+
+  /** Walks the directories (a few thousand files, well under a second). */
+  def measure(): StorageUsage.Usage =
+    IoCheck.offMain("data usage")
+    StorageUsage.Usage(StorageUsage.measure(roots(), places(), blocks), Storage.free())
 
 /** Debug builds: storage I/O on the main thread is logged and counted, in
   * two ways. [[offMain]] marks the accesses of the regions, the free space,
