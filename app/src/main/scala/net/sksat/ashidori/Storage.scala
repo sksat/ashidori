@@ -283,15 +283,20 @@ object DataUsage:
   def places(): Seq[Place] =
     val app = AshidoriApp.app
     val db = app.getDatabasePath("ashidori.db")
-    val archive = AshidoriApp.archive.root
-    // MapLibre's ambient tile cache: mbgl-offline.db (and its journal) in its resources path.
-    val tiles = File(org.maplibre.android.storage.FileSource.getResourcesCachePath(app), "mbgl-offline.db")
+    val archive = AshidoriApp.archiveDir
+    // MapLibre's ambient tile cache: mbgl-offline.db (and its journal) in
+    // its resources path: files/ by default, or the path MapLibre keeps in
+    // its preferences (only read here: FileSource.getResourcesCachePath
+    // may rewrite them).
+    val kept = scala.util.Try(Option(app.getSharedPreferences("MapboxSharedPreferences", Context.MODE_PRIVATE)
+      .getString("fileSourceResourcesCachePath", null))).toOption.flatten.map(File(_))
+    val tileDirs = (app.getFilesDir +: kept.toSeq).distinct
     def p(c: Category, f: File) = Place(c, f.toPath)
     Seq("", "-wal", "-shm", "-journal").map(s => p(Category.Database, File(db.getPath + s))) ++
       Seq(p(Category.Archive, archive), p(Category.Quarantine, File(archive, ArchiveStore.QuarantineDir)),
         p(Category.Overflow, LoggerWrites.Overflow.dir), p(Category.Basemap, Basemap.store.root),
         p(Category.Regions, Regions.root), p(Category.Venues, VenueData.store.root)) ++
-      Seq("", "-journal", "-wal", "-shm").map(s => p(Category.MapCache, File(tiles.getPath + s))) ++
+      tileDirs.flatMap(d => Seq("", "-journal", "-wal", "-shm").map(s => p(Category.MapCache, File(d, "mbgl-offline.db" + s)))) ++
       Seq(Storage.ReserveFiles.file, Storage.ReserveFiles.tmp, Storage.ReserveFiles.markFile).map(p(Category.Reserve, _))
 
   /** The app's directories: files, no_backup, cache and databases. */
