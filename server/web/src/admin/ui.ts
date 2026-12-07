@@ -147,14 +147,21 @@ function dialog(opts: DialogBase & { body: Node[]; initial?: HTMLInputElement; r
       if (prev?.isConnected) prev.focus();
       resolve(v);
     };
-    cancel.addEventListener("click", () => close(false));
+    // While the request runs, the dialog stays: its result must reach the caller.
+    const busy = () => ok.getAttribute("aria-busy") === "true";
+    cancel.addEventListener("click", () => busy() || close(false));
     dlg.addEventListener("cancel", (e) => {
       e.preventDefault();
-      if (ok.getAttribute("aria-busy") !== "true") close(false);
+      if (!busy()) close(false);
     });
     form.addEventListener("submit", (e) => {
       e.preventDefault();
-      void run(ok, opts.busy, slot, opts.run).then((success) => success && close(true));
+      if (busy()) return;
+      cancel.setAttribute("disabled", "");
+      void run(ok, opts.busy, slot, opts.run).then((success) => {
+        cancel.removeAttribute("disabled");
+        if (success) close(true);
+      });
     });
     trapFocus(dlg);
     document.body.appendChild(dlg);

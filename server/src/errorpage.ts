@@ -128,10 +128,15 @@ function html(c: Context, status: ContentfulStatusCode, error: string): Response
   );
 }
 
+/** The API (/v1, /basemap): always JSON, whatever the Accept. */
+function isApiPath(path: string): boolean {
+  return /^\/(v1|basemap)(\/|$)/.test(path);
+}
+
 /**
  * An error response: `{error}` with the status, as jsonError, or for a
- * browser navigation (prefersHtml) a page with the same status.
+ * browser navigation (prefersHtml) outside the API a page with the same status.
  */
 export function errorResponse(c: Context, status: ContentfulStatusCode, error: string): Response {
-  return prefersHtml(c.req.raw) ? html(c, status, error) : jsonError(c, status, error);
+  return prefersHtml(c.req.raw) && !isApiPath(new URL(c.req.url).pathname) ? html(c, status, error) : jsonError(c, status, error);
 }

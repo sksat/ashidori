@@ -94,6 +94,12 @@ describe("error pages", () => {
     const a = await newDevice();
     const gone = await call("/v1/nope", { headers: { Accept: NAV, Authorization: `Bearer ${a.token}` } });
     expect(gone.status).toBe(404);
+    expect(await gone.json()).toEqual({ error: "not found" });
+    for (const path of ["/v1/nope", "/v1", "/basemap/nope"]) {
+      const res = await call(path, { headers: { Accept: NAV } });
+      expect(res.status, path).toBe(404);
+      expect(res.headers.get("Content-Type"), path).toMatch(/application\/json/);
+    }
   });
 
   it("shows a browser a page with a way forward, with the same status", async () => {
