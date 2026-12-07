@@ -175,8 +175,9 @@ describe("browser pairing: the normal flow", () => {
     expect(p).toMatchObject({ state: "active", nA, scope: "batch-v1", ttl: 86400, grant });
     const deviceId = p.deviceId as string;
     const viewerExpiresAt = p.viewerExpiresAt as number;
-    expect(viewerExpiresAt - Date.now()).toBeGreaterThan(86400_000 - 60_000);
-    expect(viewerExpiresAt - Date.now()).toBeLessThanOrEqual(86400_000 + 5000);
+    // The app chose 24 hours (released apps offer it); the server caps a viewer at 12.
+    expect(viewerExpiresAt - Date.now()).toBeGreaterThan(43200_000 - 60_000);
+    expect(viewerExpiresAt - Date.now()).toBeLessThanOrEqual(43200_000 + 5000);
     expect(await (await appPoll(app.token, b)).json()).toMatchObject({ state: "active", confirmed: true, deviceId });
 
     // T is the viewer's token now, and the device list says what it is.
@@ -820,6 +821,21 @@ describe("browser pairing: expiry", () => {
     expect(await (await approve(app.token, v, v.grant)).json()).toEqual({ state: "active", deviceId: v.deviceId });
     expect(await (await confirm(v)).json()).toEqual({ state: "active" });
     expect(await (await appPoll(app.token, v)).json()).toMatchObject({ state: "active", deviceId: v.deviceId });
+  });
+
+  it("a viewer lives as long as the app chose, at most 12 hours", async () => {
+    const app = await newUser("ttls");
+    for (const [ttl, want] of [
+      [3600, 3600_000],
+      [86400, 43200_000],
+    ] as const) {
+      const v = await viewer(app.token, ttl);
+      const p = (await (await poll(v)).json()) as { ttl: number; viewerExpiresAt: number };
+      // The transcript keeps the app's choice; only the server's expiry is capped.
+      expect(p.ttl).toBe(ttl);
+      expect(p.viewerExpiresAt - Date.now()).toBeGreaterThan(want - 60_000);
+      expect(p.viewerExpiresAt - Date.now()).toBeLessThanOrEqual(want + 5000);
+    }
   });
 
   it("an expired viewer gets 401", async () => {

@@ -46,7 +46,14 @@ export const VIEWER_PAIRING_KEEP_MS = 24 * 60 * 60 * 1000;
 /** Active (unrevoked, unexpired) viewers per user. */
 export const MAX_ACTIVE_VIEWERS = 5;
 export const VIEWER_SCOPE = "batch-v1";
+/**
+ * The lifetimes an app may choose (seconds). Both are in the transcript, so
+ * released apps (0.22-0.24) keep sending them; the viewer lives at most
+ * VIEWER_MAX_TTL_S, whatever was chosen.
+ */
 export const VIEWER_TTLS = [3600, 86400] as const;
+/** A viewer's longest life (12 hours): the browser's session limit (server/web/src/data/idle.ts). */
+export const VIEWER_MAX_TTL_S = 12 * 3600;
 export const GRANT_BYTES = 113;
 /** The viewer device's name (the app and the admin page show viewers as ブラウザ). */
 export const VIEWER_NAME = "ブラウザ";
@@ -229,14 +236,14 @@ function activation(db: D1Database, id: string): D1PreparedStatement[] {
       .prepare(
         `INSERT INTO devices (id, name, token_hash, created_at, last_seen_at, user_id, kind, expires_at, granted_by, slot_hash)
          SELECT ?2, ?3, '${VIEWER_HASH_PREFIX}' || p.token_hash, n, n - n % 3600000, p.user_id, 'viewer',
-           n + p.ttl * 1000, p.claimed_by, p.slot_hash
+           n + MIN(p.ttl, ?5) * 1000, p.claimed_by, p.slot_hash
          FROM viewer_pairings p, (SELECT ${D1_NOW_MS} AS n)
          WHERE p.id = ?1 AND p.state = 'revealed' AND p.approved_at IS NOT NULL AND p.confirmed_at IS NOT NULL
            AND n < p.expires_at
            AND ${APPROVER_VALID("p")}
            AND (SELECT COUNT(*) FROM devices v WHERE ${COUNTED("p", "v", "n")}) < ?4`,
       )
-      .bind(id, deviceId, VIEWER_NAME, MAX_ACTIVE_VIEWERS),
+      .bind(id, deviceId, VIEWER_NAME, MAX_ACTIVE_VIEWERS, VIEWER_MAX_TTL_S),
     db
       .prepare(
         `UPDATE viewer_pairings SET state = 'active', device_id = ?2, activated_at = ${D1_NOW_MS}
