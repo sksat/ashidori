@@ -5,6 +5,7 @@ import "./ui/styles.css";
 import { Api, ApiError, ListingError } from "./data/api";
 import { browserDeps } from "./data/pairing";
 import { DEV_PANEL, pairingV1, Sessions, signOut, type ViewerSession } from "./data/session";
+import { browserIdleDeps, IdleLock, type LockReason } from "./data/idle";
 import { tabSlot } from "./data/slot";
 import { ViewerStore } from "./data/store";
 import type { Ctx, Section, State } from "./ui/context";
@@ -12,7 +13,7 @@ import { renderDevices } from "./ui/devices";
 import { $, h, icon, installTooltips, replace } from "./ui/dom";
 import { absTime } from "./ui/format";
 import { renderMapScreen } from "./ui/mapscreen";
-import { renderPairing, renderUnregistered, setPairing } from "./ui/pairing";
+import { renderPairing, renderUnregistered, resetPairing, setPairing, unregisteredTitle, type UnregisteredReason } from "./ui/pairing";
 import { disposeTimeline, ensureDays, refreshTimeline, renderTimeline } from "./ui/timeline";
 
 const SECTIONS: [Section, string, string][] = [
@@ -32,8 +33,10 @@ const state: State = {
   load: { kind: "loading" },
   online: navigator.onLine,
 };
-/** Why the registration ended (the token got 401), until the user pairs again. */
-let expired: false | "revoked" | "expired" = false;
+/** Why the key is gone (the token got 401, or the page discarded it), until the user pairs again. */
+let expired: false | UnregisteredReason = false;
+/** The limits of the paired session in this page (data/idle.ts). */
+let lock: { session: ViewerSession; watch: IdleLock } | null = null;
 /** The tab's slot secret: a re-pairing in this tab replaces its previous registration (data/slot.ts). */
 const slot = tabSlot();
 setPairing(pairingV1({ ...browserDeps(), slot }));
@@ -80,16 +83,44 @@ const ctx: Ctx = {
     paired = s;
     if (r) slot.save(r, s.expiresAt);
     slot.hold(r);
+    // The key exists from now on, also while the page still shows 「登録しました」.
+    watch(s);
   },
 };
+
+/** Starts the limits of a paired session (dev sessions have none). */
+function watch(s: ViewerSession): void {
+  if (lock?.session === s) return;
+  lock?.watch.stop();
+  lock = s.source === "pairing" ? { session: s, watch: new IdleLock(browserIdleDeps(), s.registeredAt, s.expiresAt, (r) => discard(s, r)) } : null;
+}
+
+/**
+ * A limit passed: the key and everything decrypted go at once and the page
+ * says why; then the registration, of no use without the key, is revoked
+ * in the background to free its slot.
+ */
+function discard(s: ViewerSession, reason: LockReason): void {
+  resetPairing();
+  void signOut(s, async () => {
+    const cleared = forget();
+    expired = reason;
+    render();
+    $<HTMLElement>("#h1")?.focus();
+    await cleared;
+  });
+}
 
 /** The registration a pairing in this page completed (until the page unloads or it ends). */
 let paired: ViewerSession | null = null;
 
 /** Erases the key and everything decrypted (登録の解除, a revoked token). */
 async function forget(): Promise<void> {
-  // The registration has ended: nothing is left to replace.
-  slot.clear();
+  lock?.watch.stop();
+  lock = null;
+  // This page holds no registration any more. The tab's slot secret stays:
+  // if the revocation did not reach the server, the next pairing in this
+  // tab replaces that registration (data/slot.ts; it expires with it).
   slot.hold(null);
   paired = null;
   ctx.store?.close();
@@ -151,7 +182,7 @@ function render(): void {
   const main = $("#main")!;
   if (state.section !== "timeline") disposeTimeline();
   if (!ctx.session) {
-    document.title = expired === "expired" ? "登録の期限切れ" : expired ? "登録の解除" : "このブラウザを登録";
+    document.title = expired ? unregisteredTitle(expired) : "このブラウザを登録";
     if (expired) renderUnregistered({ ...ctx, go: () => ((expired = false), render()) }, main, expired);
     else renderPairing(ctx, main);
     return;
@@ -170,6 +201,7 @@ function onStoreChange(): void {
 async function start(): Promise<void> {
   const s = ctx.session;
   if (!s) return render();
+  watch(s);
   ctx.store?.close();
   const store = new ViewerStore(new Api({ token: s.token }), s.batchKey);
   ctx.store = store;
@@ -178,6 +210,8 @@ async function start(): Promise<void> {
   store.addEventListener("progress", () => state.section === "timeline" && refreshTimeline(ctx));
   store.addEventListener("change", onStoreChange);
   store.addEventListener("unauthorized", () => {
+    // A store the page left (a lock, another registration) changes nothing.
+    if (ctx.store !== store) return;
     // The browser's registration was revoked or expired: erase the key, then guide to pairing.
     const reason = s.expiresAt !== null && Date.now() >= s.expiresAt ? "expired" : "revoked";
     void forget().then(() => {
@@ -187,6 +221,7 @@ async function start(): Promise<void> {
   });
   try {
     await store.init();
+    if (ctx.store !== store) return;
     state.load = { kind: "ready" };
     render();
     await ensureDays(ctx, 7);
