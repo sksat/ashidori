@@ -170,7 +170,8 @@ function onEvent(attempt: PairingControl, e: PairingEvent): void {
       $<HTMLElement>("#pair-wait")?.focus();
       break;
     case "done":
-      lastCtx?.paired(e.session, e.slot);
+      // Limits that already passed discard the key at once; the lock state is shown instead.
+      if (lastCtx && !lastCtx.paired(e.session, e.slot)) return;
       show({ k: "done", session: e.session });
       break;
     case "ended":
@@ -405,7 +406,7 @@ function doneStep(ctx: Ctx, v: Extract<View, { k: "done" }>): HTMLElement {
         h("dt", null, "鍵の保存"),
         h("dd", null, "このページを閉じるまで"),
         h("dt", null, "期限"),
-        h("dd", null, v.session.expiresAt ? `${absTime(v.session.expiresAt)} まで` : "—"),
+        h("dd", null, `${absTime(Math.min(v.session.expiresAt ?? Infinity, v.session.registeredAt + SESSION_MS))} まで`),
         h("dt", null, "無操作時"),
         h("dd", null, "15 分で閉じる"),
       ),
