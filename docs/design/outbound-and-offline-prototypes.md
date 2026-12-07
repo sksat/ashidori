@@ -5,7 +5,7 @@
 > 計測の手順は `tools/proto/` に置く。MapLibre の試作のアプリのコードは枝 `spike/maplibre-intercept` にあり、main には入れない。
 > 計測の日は 2026-11-18 である。
 
-本書は二つの試作を扱う。
+この文書は二つの試作を扱う。
 
 1. **区画ごとのパックの大きさ**：ズーム 8 の区画ごとに、ズーム 8〜15 のパックの大きさを実際に切り出して測る（設計 [6.4 節](outbound-and-offline.md#64-区画)、[未決 7、8](outbound-and-offline.md#9-未決の事項)）。
 2. **MapLibre の要求の差し止め**：MapLibre Android 13.6.1 の HTTP クライアントに interceptor を挟み、印（トークン）がどの種類の最終の要求まで届くか、拒んだときの挙動、キャッシュ、出典の画面、テレメトリを確かめる（設計 [4.4 節](outbound-and-offline.md#44-outbound)）。
@@ -240,7 +240,7 @@ MapLibre 13.6.1 の `AttributionDialogManager.showMapAttributionWebPage` を逆�
 | 設計の箇所 | 今の記述 | 変える内容 |
 | --- | --- | --- |
 | 2.1 節 T1「そのほかに伝わるもの」 | MapLibre の User-Agent | 「`<パッケージ名>/<版> (<番号>) MapLibre Android/13.6.1 …` の User-Agent」と書く。interceptor で固定の値（例 `ashidori`）に置き換えるかを決める |
-| 2.4 節 未確認の事項 | OpenFreeMap のホストと最大ズーム、MapLibre 自体の通信、`extract` の境界、パックの大きさ | 確認済みに移す：OpenFreeMap は `tiles.openfreemap.org` だけ、TileJSON の `maxzoom` は 14。MapLibre 13.6.1 にテレメトリはない（端末の外の中継での確認は 8.4 節に残す）。`extract` の境界とパックの大きさは本書 1 章 |
+| 2.4 節 未確認の事項 | OpenFreeMap のホストと最大ズーム、MapLibre 自体の通信、`extract` の境界、パックの大きさ | 確認済みに移す：OpenFreeMap は `tiles.openfreemap.org` だけ、TileJSON の `maxzoom` は 14。MapLibre 13.6.1 にテレメトリはない（端末の外の中継での確認は 8.4 節に残す）。`extract` の境界とパックの大きさはこの文書の 1 章 |
 | 3.2 節 | OpenFreeMap の最大ズーム 14 は未確認 | 確認済み（TileJSON の `maxzoom` 14）。「地区」と「制限なし」は OpenFreeMap では同じ要求になる |
 | 3.2 節 | 地図の精度をタイルのズームで定める | ラスタの `tileSize` 256 では、表示のズームより 1 大きいズームのタイルを要求する。上限は表示のズームでなくタイルのズームで判定する（interceptor の 4 番目の検査のとおり）。画面の説明の「約 1 km」はタイルのズーム 15 の 1 辺である |
 | 4.4 節「印を運べない経路」 | 試作で届かないと分かった種類を `file://` に移す | 該当する種類はない。スタイルと TileJSON はアプリが `Outbound` で取得し、`tiles` に展開して印を付ける。スプライトとフォントは URL のまま印を付けてよい。`file://` の別経路は設けない（実装と試験を減らせる） |
