@@ -280,8 +280,15 @@ async function atViewerCap(db: D1Database, id: string): Promise<boolean> {
  */
 async function viewerSlots(db: D1Database, row: PairingRow): Promise<Record<string, unknown> | null> {
   if (row.user_id === null || row.expired || !["claimed", "nonce", "revealed"].includes(row.state)) return null;
+  // The conditions are judged again in the same transaction as the list:
+  // an abort or the expiry between the poll's first read and this one shows nothing.
   const [valid, list] = await db.batch([
-    db.prepare(`SELECT 1 AS ok FROM viewer_pairings p WHERE p.id = ?1 AND ${APPROVER_VALID("p")}`).bind(row.id),
+    db
+      .prepare(
+        `SELECT p.approved_at FROM viewer_pairings p
+         WHERE p.id = ?1 AND p.state IN ('claimed', 'nonce', 'revealed') AND ${D1_NOW_MS} < p.expires_at AND ${APPROVER_VALID("p")}`,
+      )
+      .bind(row.id),
     db
       .prepare(
         `SELECT v.expires_at AS e, CASE WHEN ${REPLACED("p", "v", "n")} THEN 1 ELSE 0 END AS replaced
@@ -291,7 +298,9 @@ async function viewerSlots(db: D1Database, row: PairingRow): Promise<Record<stri
       )
       .bind(row.id),
   ]);
-  if (valid!.results.length === 0) return null;
+  const attempt = valid!.results[0] as { approved_at: number | null } | undefined;
+  if (!attempt) return null;
+  const approved = attempt.approved_at !== null;
   const results = list!.results as { e: number; replaced: number }[];
   const counted = results.filter((r) => r.replaced === 0).map((r) => r.e);
   const out: Record<string, unknown> = {
@@ -299,9 +308,9 @@ async function viewerSlots(db: D1Database, row: PairingRow): Promise<Record<stri
     active: counted.length,
     replaces: results.length > counted.length,
     nextFreeAt: counted[0] ?? null,
-    approved: row.approved_at !== null,
+    approved,
   };
-  if (row.approved_at !== null) out.slots = counted;
+  if (approved) out.slots = counted;
   return out;
 }
 
