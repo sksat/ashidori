@@ -51,6 +51,8 @@ export const GRANT_BYTES = 113;
 /** The viewer device's name (the app and the admin page show viewers as ブラウザ). */
 export const VIEWER_NAME = "ブラウザ";
 const COMMIT_LABEL = "ashidori pair commit v1";
+/** slot_hash = SHA-256(SLOT_LABEL ‖ R), hex (migration 0009). */
+export const SLOT_LABEL = "ashidori viewer slot v1";
 
 export type PairingState = "open" | "claimed" | "nonce" | "revealed" | "active" | "aborted";
 
@@ -72,6 +74,8 @@ interface PairingRow {
   approved_at: number | null;
   confirmed_at: number | null;
   device_id: string | null;
+  slot_hash: string | null;
+  replaces_hash: string | null;
   /** 1 if D1's clock >= expires_at when the row was read. */
   expired: number;
 }
@@ -83,6 +87,15 @@ const MAX_BODY = 4 * 1024;
 export const viewerPairings = new Hono<AppEnv>();
 
 // ---- helpers ----
+
+/** hex SHA-256(SLOT_LABEL ‖ r): the slot hash of a browser tab's secret r. */
+export async function slotHashOf(r: Uint8Array): Promise<string> {
+  const label = new TextEncoder().encode(SLOT_LABEL);
+  const input = new Uint8Array(label.byteLength + r.byteLength);
+  input.set(label, 0);
+  input.set(r, label.byteLength);
+  return sha256Hex(input);
+}
 
 /** Canonical unpadded base64url of exactly `len` bytes, or null. */
 function b64(v: unknown, len: number): string | null {
@@ -100,10 +113,16 @@ function b64(v: unknown, len: number): string | null {
 type Body = Record<string, unknown>;
 
 /**
- * A JSON object with exactly `keys` (no others, none missing), or a 4xx
- * response. `empty` also accepts no body at all (confirm, abort).
+ * A JSON object with exactly `keys` (no others, none missing) and any of
+ * `optional`, or a 4xx response. `empty` also accepts no body at all
+ * (confirm, abort).
  */
-async function strictBody(c: Context<AppEnv>, keys: readonly string[], empty = false): Promise<Body | Response> {
+async function strictBody(
+  c: Context<AppEnv>,
+  keys: readonly string[],
+  empty = false,
+  optional: readonly string[] = [],
+): Promise<Body | Response> {
   let raw: Uint8Array;
   try {
     raw = await readBody(c.req.raw, MAX_BODY);
@@ -121,7 +140,9 @@ async function strictBody(c: Context<AppEnv>, keys: readonly string[], empty = f
   }
   if (typeof body !== "object" || body === null || Array.isArray(body)) return jsonError(c, 400, "invalid JSON body");
   const got = Object.keys(body);
-  if (got.length !== keys.length || !keys.every((k) => got.includes(k))) return jsonError(c, 400, "unexpected fields");
+  if (!keys.every((k) => got.includes(k)) || !got.every((k) => keys.includes(k) || optional.includes(k))) {
+    return jsonError(c, 400, "unexpected fields");
+  }
   return body as Body;
 }
 
@@ -129,7 +150,7 @@ async function load(db: D1Database, id: string): Promise<PairingRow | null> {
   return db
     .prepare(
       `SELECT id, token_hash, commit_b64, state, created_at, expires_at, claimed_by, user_id, n_a, scope, ttl,
-         pk_b, n_b, grant_b64, approved_at, confirmed_at, device_id,
+         pk_b, n_b, grant_b64, approved_at, confirmed_at, device_id, slot_hash, replaces_hash,
          CASE WHEN ${D1_NOW_MS} >= expires_at THEN 1 ELSE 0 END AS expired
        FROM viewer_pairings WHERE id = ?1`,
     )
@@ -162,32 +183,58 @@ async function claimedAttempt(c: Context<AppEnv>): Promise<PairingRow | null> {
 }
 
 /**
+ * The viewers that take one of the slots of the attempt `p`'s user, as SQL
+ * over `v` (a devices row) at D1's time `n`: active (unrevoked, unexpired)
+ * viewers of that user, except those the attempt replaces (the same slot
+ * hash as its replaces_hash). A NULL on either side counts: viewers of the
+ * Worker of migration 0008 have no slot hash, and are never replaced.
+ */
+const COUNTED = (p: string, v: string, n: string) =>
+  `${v}.user_id = ${p}.user_id AND ${v}.kind = 'viewer' AND ${v}.revoked_at IS NULL AND ${v}.expires_at > ${n}
+   AND (${p}.replaces_hash IS NULL OR ${v}.slot_hash IS NULL OR ${v}.slot_hash <> ${p}.replaces_hash)`;
+
+/** The viewers the attempt `p` replaces: of the same user, active, with its replaces_hash as their slot hash. */
+const REPLACED = (p: string, v: string, n: string) =>
+  `${v}.user_id = ${p}.user_id AND ${v}.kind = 'viewer' AND ${v}.revoked_at IS NULL AND ${v}.expires_at > ${n}
+   AND ${p}.replaces_hash IS NOT NULL AND ${v}.slot_hash = ${p}.replaces_hash`;
+
+/** The attempt `p`'s approving device is an unrevoked app device of its user, and that user is active. */
+const APPROVER_VALID = (p: string) =>
+  `EXISTS (SELECT 1 FROM devices a WHERE a.id = ${p}.claimed_by AND a.revoked_at IS NULL
+             AND a.kind = 'device' AND a.user_id = ${p}.user_id)
+   AND EXISTS (SELECT 1 FROM users u WHERE u.id = ${p}.user_id AND u.status = 'active')`;
+
+/**
  * The activation, as statements to run after a transition in the same
  * batch (one transaction): creates the viewer and makes the attempt active
  * only if it is revealed, approved and confirmed, not expired (D1's clock in
  * the statement), its approving device is an unrevoked app device of an
- * active user, and that user has fewer than MAX_ACTIVE_VIEWERS active
- * viewers. Whichever of approve and confirm commits last activates; a
- * concurrent abort or revocation of the approving device either commits
- * first (then nothing is created) or after (then it sees an active attempt,
- * resp. revokes the viewer it granted).
+ * active user, and that user has fewer than MAX_ACTIVE_VIEWERS viewers that
+ * count (COUNTED: the viewers this attempt replaces do not). Whichever of
+ * approve and confirm commits last activates; a concurrent abort or
+ * revocation of the approving device either commits first (then nothing is
+ * created) or after (then it sees an active attempt, resp. revokes the
+ * viewer it granted).
+ *
+ * The last statement revokes the viewers the attempt replaces (the earlier
+ * registration of the same browser tab), only if this batch activated it:
+ * the attempt is active with the device id drawn here. So a replaced viewer
+ * is revoked exactly when its successor is created, never otherwise, and
+ * the cap holds once the transaction commits (formal/tla/ViewerSlots.tla).
  */
 function activation(db: D1Database, id: string): D1PreparedStatement[] {
   const deviceId = crypto.randomUUID();
   return [
     db
       .prepare(
-        `INSERT INTO devices (id, name, token_hash, created_at, last_seen_at, user_id, kind, expires_at, granted_by)
+        `INSERT INTO devices (id, name, token_hash, created_at, last_seen_at, user_id, kind, expires_at, granted_by, slot_hash)
          SELECT ?2, ?3, '${VIEWER_HASH_PREFIX}' || p.token_hash, n, n - n % 3600000, p.user_id, 'viewer',
-           n + p.ttl * 1000, p.claimed_by
+           n + p.ttl * 1000, p.claimed_by, p.slot_hash
          FROM viewer_pairings p, (SELECT ${D1_NOW_MS} AS n)
          WHERE p.id = ?1 AND p.state = 'revealed' AND p.approved_at IS NOT NULL AND p.confirmed_at IS NOT NULL
            AND n < p.expires_at
-           AND EXISTS (SELECT 1 FROM devices a WHERE a.id = p.claimed_by AND a.revoked_at IS NULL
-                         AND a.kind = 'device' AND a.user_id = p.user_id)
-           AND EXISTS (SELECT 1 FROM users u WHERE u.id = p.user_id AND u.status = 'active')
-           AND (SELECT COUNT(*) FROM devices v WHERE v.user_id = p.user_id AND v.kind = 'viewer'
-                  AND v.revoked_at IS NULL AND v.expires_at > n) < ?4`,
+           AND ${APPROVER_VALID("p")}
+           AND (SELECT COUNT(*) FROM devices v WHERE ${COUNTED("p", "v", "n")}) < ?4`,
       )
       .bind(id, deviceId, VIEWER_NAME, MAX_ACTIVE_VIEWERS),
     db
@@ -196,19 +243,66 @@ function activation(db: D1Database, id: string): D1PreparedStatement[] {
          WHERE id = ?1 AND state = 'revealed' AND EXISTS (SELECT 1 FROM devices WHERE id = ?2)`,
       )
       .bind(id, deviceId),
+    db
+      .prepare(
+        `UPDATE devices SET revoked_at = ${D1_NOW_MS}
+         WHERE id <> ?2 AND EXISTS (
+           SELECT 1 FROM viewer_pairings p, (SELECT ${D1_NOW_MS} AS n)
+           WHERE p.id = ?1 AND p.state = 'active' AND p.device_id = ?2 AND ${REPLACED("p", "devices", "n")})`,
+      )
+      .bind(id, deviceId),
   ];
 }
 
-/** Whether the user has MAX_ACTIVE_VIEWERS active viewers (D1's clock), as the activation counts them. */
-async function atViewerCap(db: D1Database, userId: string): Promise<boolean> {
+/** Whether the attempt's user has MAX_ACTIVE_VIEWERS viewers that count for it (D1's clock), as the activation counts them. */
+async function atViewerCap(db: D1Database, id: string): Promise<boolean> {
   const row = await db
     .prepare(
-      `SELECT COUNT(*) AS n FROM devices WHERE user_id = ?1 AND kind = 'viewer'
-         AND revoked_at IS NULL AND expires_at > ${D1_NOW_MS}`,
+      `SELECT COUNT(*) AS c FROM viewer_pairings p, devices v, (SELECT ${D1_NOW_MS} AS n)
+       WHERE p.id = ?1 AND ${COUNTED("p", "v", "n")}`,
     )
-    .bind(userId)
-    .first<{ n: number }>();
-  return row!.n >= MAX_ACTIVE_VIEWERS;
+    .bind(id)
+    .first<{ c: number }>();
+  return row!.c >= MAX_ACTIVE_VIEWERS;
+}
+
+/**
+ * The user's viewer slots, as the browser sees them while its attempt is
+ * under way (claimed, nonce or revealed, not expired, its approving device
+ * an unrevoked app device of an active user): so that the page can say,
+ * before the approval, whether the user is at the cap and whether this
+ * registration replaces the tab's previous one. `active` counts as the
+ * activation does; `nextFreeAt` is the earliest expiry among them (a hint,
+ * not a reservation). The expiry of each (`slots`) only once the app
+ * approved: from then on, the cap is what can still block the activation,
+ * and the user has chosen to hand this browser far more than these times.
+ * Null otherwise (nothing about the user before a claim).
+ */
+async function viewerSlots(db: D1Database, row: PairingRow): Promise<Record<string, unknown> | null> {
+  if (row.user_id === null || row.expired || !["claimed", "nonce", "revealed"].includes(row.state)) return null;
+  const [valid, list] = await db.batch([
+    db.prepare(`SELECT 1 AS ok FROM viewer_pairings p WHERE p.id = ?1 AND ${APPROVER_VALID("p")}`).bind(row.id),
+    db
+      .prepare(
+        `SELECT v.expires_at AS e, CASE WHEN ${REPLACED("p", "v", "n")} THEN 1 ELSE 0 END AS replaced
+         FROM viewer_pairings p, devices v, (SELECT ${D1_NOW_MS} AS n)
+         WHERE p.id = ?1 AND v.user_id = p.user_id AND v.kind = 'viewer' AND v.revoked_at IS NULL AND v.expires_at > n
+         ORDER BY v.expires_at`,
+      )
+      .bind(row.id),
+  ]);
+  if (valid!.results.length === 0) return null;
+  const results = list!.results as { e: number; replaced: number }[];
+  const counted = results.filter((r) => r.replaced === 0).map((r) => r.e);
+  const out: Record<string, unknown> = {
+    max: MAX_ACTIVE_VIEWERS,
+    active: counted.length,
+    replaces: results.length > counted.length,
+    nextFreeAt: counted[0] ?? null,
+    approved: row.approved_at !== null,
+  };
+  if (row.approved_at !== null) out.slots = counted;
+  return out;
 }
 
 function isUniqueError(e: unknown, column: string): boolean {
@@ -238,16 +332,33 @@ function edgeByIp(bucket: string): MiddlewareHandler<AppEnv> {
 
 // ---- the browser ----
 
-// Create: `{commit, tokenHash}` → 201 {id, code, expiresAt}. Unauthenticated
-// and rate limited per IP. tokenHash is unique across attempts (UNIQUE) and
-// devices (checked in the statement): the browser makes a new T on 409.
+// Create: `{commit, tokenHash, slotHash?, replaces?}` → 201 {id, code,
+// expiresAt}. Unauthenticated and rate limited per IP. tokenHash is unique
+// across attempts (UNIQUE) and devices (checked in the statement): the
+// browser makes a new T on 409. slotHash (hex SHA-256(SLOT_LABEL ‖ R)) and
+// replaces (the R of the tab's previous registration, 32 bytes base64url)
+// let the activation replace that registration (migration 0009). Only
+// hashes are stored, never R.
 viewerPairings.post("/", edgeByIp("viewer"), async (c) => {
-  const body = await strictBody(c, ["commit", "tokenHash"]);
+  const body = await strictBody(c, ["commit", "tokenHash"], false, ["slotHash", "replaces"]);
   if (body instanceof Response) return body;
   const commit = b64(body.commit, 32);
   const tokenHash = typeof body.tokenHash === "string" && TOKEN_HASH_RE.test(body.tokenHash) ? body.tokenHash : null;
   if (!commit) return jsonError(c, 400, "invalid commit");
   if (!tokenHash) return jsonError(c, 400, "invalid tokenHash");
+  let slotHash: string | null = null;
+  if (body.slotHash !== undefined) {
+    if (typeof body.slotHash !== "string" || !TOKEN_HASH_RE.test(body.slotHash)) return jsonError(c, 400, "invalid slotHash");
+    slotHash = body.slotHash;
+  }
+  let replacesHash: string | null = null;
+  if (body.replaces !== undefined) {
+    const r = b64(body.replaces, 32);
+    // A replacement names the new slot too, and never the same one.
+    if (!r || slotHash === null) return jsonError(c, 400, "invalid replaces");
+    replacesHash = await slotHashOf(base64UrlDecode(r));
+    if (replacesHash === slotHash) return jsonError(c, 400, "invalid replaces");
+  }
   if (!(await hitRateLimit(c.env.DB, RULES.viewerCreate, clientKey(c.req.raw)))) {
     return jsonError(c, 429, "too many requests");
   }
@@ -256,12 +367,12 @@ viewerPairings.post("/", edgeByIp("viewer"), async (c) => {
     const code = generatePairingCode();
     try {
       const row = await c.env.DB.prepare(
-        `INSERT INTO viewer_pairings (id, code_hash, token_hash, commit_b64, state, created_at, expires_at)
-         SELECT ?1, ?2, ?3, ?4, 'open', n, n + ?5 FROM (SELECT ${D1_NOW_MS} AS n)
+        `INSERT INTO viewer_pairings (id, code_hash, token_hash, commit_b64, state, created_at, expires_at, slot_hash, replaces_hash)
+         SELECT ?1, ?2, ?3, ?4, 'open', n, n + ?5, ?6, ?7 FROM (SELECT ${D1_NOW_MS} AS n)
          WHERE NOT EXISTS (SELECT 1 FROM devices WHERE token_hash IN (?3, '${VIEWER_HASH_PREFIX}' || ?3))
          RETURNING expires_at`,
       )
-        .bind(id, await sha256Hex(code), tokenHash, commit, VIEWER_PAIRING_TTL_MS)
+        .bind(id, await sha256Hex(code), tokenHash, commit, VIEWER_PAIRING_TTL_MS, slotHash, replacesHash)
         .first<{ expires_at: number }>();
       if (!row) return jsonError(c, 409, "token already in use");
       return c.json({ id, code, expiresAt: row.expires_at }, 201);
@@ -330,19 +441,24 @@ viewerPairings.get("/:id", async (c) => {
     out.scope = row.scope;
     out.ttl = row.ttl;
   }
+  const slots = await viewerSlots(c.env.DB, row);
+  if (slots) out.viewers = slots;
   if (row.state === "active") {
     const viewer = await c.env.DB.prepare(
-      `SELECT d.expires_at FROM devices d LEFT JOIN users u ON u.id = d.user_id
+      `SELECT d.expires_at, d.slot_hash FROM devices d LEFT JOIN users u ON u.id = d.user_id
        WHERE d.id = ?1 AND d.kind = 'viewer' AND d.revoked_at IS NULL AND d.expires_at > ${D1_NOW_MS}
          AND u.status = 'active' AND ${viewerApproverValid("d")}`,
     )
       .bind(row.device_id)
-      .first<{ expires_at: number }>();
+      .first<{ expires_at: number; slot_hash: string | null }>();
     // T is now the viewer's token: revoked or expired, it is no longer valid.
     if (!viewer) return jsonError(c, 401, "unauthorized");
     out.grant = row.grant_b64;
     out.deviceId = row.device_id;
     out.viewerExpiresAt = viewer.expires_at;
+    // Whether the viewer carries the attempt's slot hash: false if a Worker
+    // without migration 0009's code activated it (then nothing can replace it).
+    out.slotBound = viewer.slot_hash !== null && viewer.slot_hash === row.slot_hash;
   }
   return c.json(out);
 });
@@ -400,7 +516,7 @@ viewerPairings.post("/:id/confirm", async (c) => {
     // order approve → confirm). The attempt stays revealed: confirming again
     // retries once a slot is free. Otherwise the approving device or its user
     // is no longer valid, and the attempt will not activate.
-    if (await atViewerCap(c.env.DB, now.user_id!)) return jsonError(c, 409, "too many viewers");
+    if (await atViewerCap(c.env.DB, now.id)) return jsonError(c, 409, "too many viewers");
     return c.json({ error: "invalid state", state: now.state }, 409);
   }
   return refused(c, now);
