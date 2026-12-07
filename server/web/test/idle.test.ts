@@ -125,6 +125,25 @@ describe("viewing session limits", () => {
     expect(elapsed({ wall: 10, mono: 0 }, { wall: 5, mono: 99 })).toBe(Infinity);
   });
 
+  it("a wall clock set back since the last check locks, even when still after the start", () => {
+    const env = new Env();
+    const { locks } = watch(env);
+    env.pass(10 * 60_000);
+    expect(locks).toEqual([]);
+    env.w -= 60_000;
+    env.tick?.();
+    expect(locks).toEqual(["idle"]);
+  });
+
+  it("does not lock from its constructor; the owner's first check does", () => {
+    const env = new Env();
+    const locks: LockReason[] = [];
+    const lock = new IdleLock(env, T0 - SESSION_MS, null, (r) => locks.push(r));
+    expect(locks).toEqual([]);
+    expect(lock.check()).toBe(false);
+    expect(locks).toEqual(["limit"]);
+  });
+
   it("stop() ends the watch without a lock", () => {
     const env = new Env();
     const { lock, locks } = watch(env);

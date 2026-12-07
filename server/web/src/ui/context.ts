@@ -37,6 +37,6 @@ export interface Ctx {
   retry(): void;
   unregister(): Promise<void>;
   signIn(s: ViewerSession): Promise<void>;
-  /** A pairing completed: keeps its slot secret for the tab (data/slot.ts). */
-  paired(s: ViewerSession, slot: Uint8Array | null): void;
+  /** A pairing completed: keeps its slot secret for the tab (data/slot.ts) and starts the session limits; false if they already passed. */
+  paired(s: ViewerSession, slot: Uint8Array | null): boolean;
 }

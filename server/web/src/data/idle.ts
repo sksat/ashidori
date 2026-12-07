@@ -85,6 +85,8 @@ export class IdleLock {
   private readonly start: Stamp;
   private lastActive: Stamp;
   private lastMove = -Infinity;
+  /** The last time a check looked at the clocks: a wall clock behind it went back. */
+  private lastSeen: Stamp;
   private readonly timer: unknown;
   private done = false;
 
@@ -99,11 +101,13 @@ export class IdleLock {
     // The monotonic clock has no registration time: the start on it is as far back as the wall clock's.
     this.start = { wall: registeredAt, mono: now.mono - Math.max(0, now.wall - registeredAt) };
     this.lastActive = now;
+    this.lastSeen = now;
     for (const t of ACTIVITY) deps.target.addEventListener(t, this.active, { capture: true, passive: true });
     deps.target.addEventListener("pointermove", this.move, { capture: true, passive: true });
     for (const t of RECHECK) deps.target.addEventListener(t, this.recheck, { capture: true });
     this.timer = deps.setInterval(this.recheck, CHECK_MS);
-    this.check();
+    // No check here: the owner calls check() once it holds this watch, so a
+    // limit already passed is handled like any other.
   }
 
   private now(): Stamp {
@@ -113,7 +117,10 @@ export class IdleLock {
   /** Checks now; locks if a limit passed. Returns whether the session is still open. */
   check(): boolean {
     if (this.done) return false;
-    const r = lockReason(this.now(), this.lastActive, this.start, this.expiresAt);
+    const now = this.now();
+    const back = now.wall < this.lastSeen.wall;
+    this.lastSeen = now;
+    const r = back ? "idle" : lockReason(now, this.lastActive, this.start, this.expiresAt);
     if (!r) return true;
     this.stop();
     this.onLock(r);

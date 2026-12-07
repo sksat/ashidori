@@ -74,7 +74,10 @@ const ctx: Ctx = {
     });
   },
   async signIn(s: ViewerSession) {
+    if (discarded.has(s)) return;
     await ctx.sessions.save(s);
+    // Its key may have been discarded while the save waited.
+    if (discarded.has(s)) return;
     ctx.session = s;
     expired = false;
     await start();
@@ -84,15 +87,24 @@ const ctx: Ctx = {
     if (r) slot.save(r, s.expiresAt);
     slot.hold(r);
     // The key exists from now on, also while the page still shows 「登録しました」.
-    watch(s);
+    return watch(s);
   },
 };
 
 /** Starts the limits of a paired session (dev sessions have none). */
-function watch(s: ViewerSession): void {
-  if (lock?.session === s) return;
+/** Sessions whose key the page discarded: never signed in again. */
+const discarded = new WeakSet<ViewerSession>();
+
+/** Starts the limits of a paired session (dev sessions have none); false if they already passed. */
+function watch(s: ViewerSession): boolean {
+  if (discarded.has(s)) return false;
+  if (lock?.session === s) return true;
   lock?.watch.stop();
-  lock = s.source === "pairing" ? { session: s, watch: new IdleLock(browserIdleDeps(), s.registeredAt, s.expiresAt, (r) => discard(s, r)) } : null;
+  lock = null;
+  if (s.source !== "pairing") return true;
+  const w = new IdleLock(browserIdleDeps(), s.registeredAt, s.expiresAt, (r) => discard(s, r));
+  lock = { session: s, watch: w };
+  return w.check();
 }
 
 /**
@@ -101,7 +113,11 @@ function watch(s: ViewerSession): void {
  * in the background to free its slot.
  */
 function discard(s: ViewerSession, reason: LockReason): void {
+  discarded.add(s);
+  if (lock?.session === s) lock = null;
   resetPairing();
+  // A dialog left open (登録の解除) would keep the focus away from the lock state.
+  for (const d of document.querySelectorAll<HTMLDialogElement>("dialog[open]")) d.close();
   void signOut(s, async () => {
     const cleared = forget();
     expired = reason;
@@ -201,7 +217,7 @@ function onStoreChange(): void {
 async function start(): Promise<void> {
   const s = ctx.session;
   if (!s) return render();
-  watch(s);
+  if (!watch(s)) return;
   ctx.store?.close();
   const store = new ViewerStore(new Api({ token: s.token }), s.batchKey);
   ctx.store = store;
