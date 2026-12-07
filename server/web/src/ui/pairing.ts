@@ -16,7 +16,7 @@ import { atCap, type EndReason, type PairingEvent, type ViewerSlots } from "../d
 import { DEV_PANEL, devSession, pairingV1, type KeyStorage, type Pairing, type PairingControl, type ViewerSession } from "../data/session";
 import { viewerQrUri } from "../data/viewerqr";
 import type { Ctx } from "./context";
-import { $, h, icon, replace, toast } from "./dom";
+import { $, announce, h, icon, replace, toast } from "./dom";
 import { absTime, fmtDur } from "./format";
 import { qrSvg } from "./qr";
 
@@ -88,6 +88,9 @@ export type View =
 let view: View = { k: "idle" };
 let control: PairingControl | null = null;
 let slots: ViewerSlots | null = null;
+/** Whether 「詳しく」 is open (kept across re-renders). */
+let optInOpen = false;
+const REPLACE_TEXT = "このブラウザの前の登録は、登録の完了時に解除します。";
 let ticker: ReturnType<typeof setInterval> | null = null;
 let announced = new Set<number>();
 let lastCtx: Ctx | null = null;
@@ -117,14 +120,21 @@ function startTicker(): void {
   }, 1000);
 }
 
+/**
+ * Renders `next`. `focus` moves the focus to the panel's heading; otherwise
+ * a control that had it (marked with data-fk) gets it back after the page
+ * was rebuilt, so an update (the slots, the claim) never drops it.
+ */
 function show(next: View, focus = true): void {
   view = next;
   if (next.k === "ended" || next.k === "done" || next.k === "idle") {
     stopTicker();
     control = null;
   }
+  const fk = (document.activeElement as HTMLElement | null)?.dataset?.fk;
   lastCtx?.render();
   if (focus) $<HTMLElement>("#pair-h")?.focus();
+  else if (fk) $<HTMLElement>(`[data-fk="${fk}"]`)?.focus();
 }
 
 function onEvent(attempt: PairingControl, e: PairingEvent): void {
@@ -138,10 +148,15 @@ function onEvent(attempt: PairingControl, e: PairingEvent): void {
     case "claimed":
       if (view.k === "code") show({ ...view, claimed: true }, false);
       break;
-    case "viewers":
+    case "viewers": {
+      // Said once when it changes; the box itself is not a live region (its times tick).
+      const was = slots ? (atCap(slots) ? "cap" : slots.replaces ? "replace" : "") : "";
       slots = e.viewers;
+      const now = atCap(slots) ? "cap" : slots.replaces ? "replace" : "";
+      if (now !== was) announce(now === "cap" ? `記録を読めるブラウザが上限（${slots.max} 台）に達しています。` : now === "replace" ? REPLACE_TEXT : "");
       show(view, false);
       break;
+    }
     case "words":
       show({ k: "words", words: e.words, scope: e.scope, ttl: e.ttl, waiting: false, limit: false });
       break;
@@ -190,10 +205,12 @@ function optIn(): HTMLElement {
     h("li", null, "サーバの管理者がページを改変すると、記録を読まれる可能性があります。"),
     h("li", null, "登録はいつでも解除できます。"),
   );
-  const btn = h("button", { class: "linkbtn", type: "button", "aria-expanded": "false", "aria-controls": "optin-more" }, "詳しく");
+  more.hidden = !optInOpen;
+  const btn = h("button", { class: "linkbtn", type: "button", "aria-expanded": String(optInOpen), "aria-controls": "optin-more", "data-fk": "optin" }, "詳しく");
   btn.addEventListener("click", () => {
-    more.hidden = !more.hidden;
-    btn.setAttribute("aria-expanded", String(!more.hidden));
+    optInOpen = !optInOpen;
+    more.hidden = !optInOpen;
+    btn.setAttribute("aria-expanded", String(optInOpen));
   });
   return h("div", { class: "optin pair-note" }, h("b", null, "ブラウザでも見る"), h("p", null, "アプリだけで見る場合より、保護は弱くなります。", btn), more);
 }
@@ -227,7 +244,6 @@ function countdown(): HTMLElement {
     { class: "pleft" },
     "残り ",
     h("span", { "data-left": "", class: "num", "aria-hidden": "true" }, fmtLeft(control?.remainingMs() ?? 0)),
-    h("span", { class: "sr-only" }, fmtLeft(control?.remainingMs() ?? 0)),
     h("span", { id: "pair-left-sr", class: "sr-only", role: "status" }),
   );
 }
@@ -243,7 +259,7 @@ const ttlLabel = (ttl: number) => (ttl === 86400 ? "24時間" : ttl === 3600 ? "
 export function slotNote(v: ViewerSlots | null, now: number, limited = false): HTMLElement | null {
   if (!v) return null;
   if (!atCap(v)) {
-    return v.replaces ? h("p", { class: "pstate" }, icon("info"), "このブラウザの前の登録は、登録の完了時に解除します。") : null;
+    return v.replaces ? h("p", { class: "pstate" }, icon("info"), REPLACE_TEXT) : null;
   }
   const list = v.slots
     ? h(
@@ -258,7 +274,7 @@ export function slotNote(v: ViewerSlots | null, now: number, limited = false): H
       : null;
   return h(
     "div",
-    { class: "capwarn", id: limited ? "pair-wait" : null, tabindex: limited ? -1 : null, role: limited ? "alert" : "status" },
+    { class: "capwarn", id: limited ? "pair-wait" : null, tabindex: limited ? -1 : null },
     h("p", { class: "capwarn-h" }, icon("alert"), `記録を読めるブラウザが上限（${v.max} 台）に達しています`),
     h("p", null, "空きを作るには、アプリの「ブラウザでも見る」でほかのブラウザを終了します。期限が切れた分も空きます。"),
     list,
@@ -273,6 +289,7 @@ function copyButton(code: string | null): HTMLElement {
       class: "btn tonal",
       type: "button",
       disabled: !code,
+      "data-fk": "copy",
       onclick: async () => {
         if (!code) return;
         try {
@@ -312,22 +329,40 @@ function codeStep(v: Extract<View, { k: "code" }>): HTMLElement {
     ),
     v.claimed ? h("p", { class: "pstate", role: "status" }, icon("okcirc"), "アプリで受け付けました。4 語を準備しています。") : null,
     slotNote(slots, Date.now()),
-    h("div", { class: "formact" }, h("button", { class: "btn ghost", type: "button", onclick: () => void abandon() }, "中止する")),
+    h("div", { class: "formact" }, h("button", { class: "btn ghost", type: "button", "data-fk": "abort", onclick: () => void abandon() }, "中止する")),
   );
 }
 
 function wordsStep(v: Extract<View, { k: "words" }>): HTMLElement {
-  const acts = v.waiting
+  // A server that does not report the slots (a Worker rolled back before
+  // migration 0009's code): the page cannot see a slot free up, so the user retries.
+  const legacyLimit = v.limit && !slots;
+  const acts = legacyLimit
+    ? [
+        h(
+          "p",
+          { class: "pstate", id: "pair-wait", tabindex: -1, role: "alert" },
+          icon("alert"),
+          "記録を読めるブラウザが上限（5 台）に達しています。アプリでほかのブラウザを終了してから、再試行してください。",
+        ),
+        h(
+          "div",
+          { class: "formact" },
+          h("button", { class: "btn primary", type: "button", "data-fk": "retry", onclick: () => control?.retry() }, "再試行"),
+          h("button", { class: "btn danger", type: "button", "data-fk": "abort", onclick: () => void control?.mismatch() }, "中止する"),
+        ),
+      ]
+    : v.waiting
     ? [
         v.limit ? null : h("p", { class: "pstate", id: "pair-wait", tabindex: -1, role: "status" }, icon("info"), "アプリでの承認待ち"),
-        h("div", { class: "formact" }, h("button", { class: "btn danger", type: "button", onclick: () => void control?.mismatch() }, "中止する")),
+        h("div", { class: "formact" }, h("button", { class: "btn danger", type: "button", "data-fk": "abort", onclick: () => void control?.mismatch() }, "中止する")),
       ]
     : [
         h(
           "div",
           { class: "formact" },
-          h("button", { class: "btn primary", type: "button", onclick: () => control?.confirm() }, "一致する"),
-          h("button", { class: "btn danger", type: "button", onclick: () => void control?.mismatch() }, "一致しない"),
+          h("button", { class: "btn primary", type: "button", "data-fk": "confirm", onclick: () => control?.confirm() }, "一致する"),
+          h("button", { class: "btn danger", type: "button", "data-fk": "mismatch", onclick: () => void control?.mismatch() }, "一致しない"),
         ),
       ];
   return h(
