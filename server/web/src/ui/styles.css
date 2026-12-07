@@ -278,18 +278,52 @@ legend { padding: 0; font-weight: 500; margin-bottom: 4px; }
 .hint { font-size: 12px; color: var(--muted); margin: 2px 0 0; }
 
 /* ---- pairing ---- */
-.pair { max-width: 760px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
-.pair h1 { margin: 0; font-size: 22px; }
+/* What the page is for and the steps on the left, the QR code (or the words)
+   on the right; one column at phone width, where the code comes first. */
+.pair { max-width: 1040px; margin: 0 auto; display: grid; gap: 16px 32px; grid-template-columns: minmax(0, 1fr); grid-template-areas: "intro" "main" "note" "dev"; align-items: start; }
+.pair-intro { grid-area: intro; display: flex; flex-direction: column; gap: 14px; }
+.pair-main { grid-area: main; min-width: 0; }
+.pair-note { grid-area: note; }
+.pair .devpanel { grid-area: dev; }
+@media (min-width: 900px) {
+  .pair { grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); grid-template-rows: auto 1fr auto; grid-template-areas: "intro main" "note main" "dev dev"; padding-top: 16px; }
+  .pair-note { align-self: start; }
+}
+.pair h1 { margin: 0; font-size: 24px; }
+@media (max-width: 639px) { .pair h1 { font-size: 22px; } }
+.pair .btn { min-height: 44px; }
 .optin { background: var(--tertiary-c); color: var(--on-tertiary-c); border-radius: 14px; padding: 10px 16px; display: flex; flex-direction: column; gap: 2px; }
 .optin p { margin: 0; font-size: 13px; }
-.optin .linkbtn { color: inherit; min-height: 24px; padding: 0 4px; }
+.optin .linkbtn { color: inherit; min-height: 44px; padding: 0 6px; }
 .optin ul { margin: 6px 0 0; padding-left: 20px; font-size: 13px; }
-.stepper { display: flex; gap: 6px 10px; list-style: none; padding: 0; margin: 0; flex-wrap: wrap; align-items: center; }
-.stepper li { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 14px; }
-.stepper li + li::before { content: ""; width: 28px; height: 2px; background: var(--line); }
-.stepper .n { width: 28px; height: 28px; border-radius: 50%; border: 2px solid var(--line-strong); display: grid; place-items: center; font-size: 13px; font-weight: 700; }
-.stepper li[aria-current="step"] { color: var(--fg); font-weight: 700; }
-.stepper li[aria-current="step"] .n { background: var(--primary); border-color: var(--primary); color: var(--on-primary); }
+.psteps { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 10px; }
+.psteps li { display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 10px; align-items: start; color: var(--muted); }
+.psteps .n { width: 28px; height: 28px; border-radius: 50%; border: 2px solid var(--line-strong); display: grid; place-items: center; font-size: 13px; font-weight: 700; color: var(--fg); }
+.psteps .n .ic { width: 16px; height: 16px; }
+.psteps li[aria-current="step"] { color: var(--fg); font-weight: 700; }
+.psteps li[aria-current="step"] .n { background: var(--primary); border-color: var(--primary); color: var(--on-primary); }
+.psteps li.done .n { background: var(--primary-c); border-color: var(--primary-c); color: var(--on-primary-c); }
+.psteps li:not([aria-current="step"]):not(.done) { color: var(--fg); }
+.narrow-only { display: none; }
+@media (max-width: 639px) {
+  .wide-only { display: none; }
+  .narrow-only { display: revert; }
+}
+.pcode { display: flex; flex-direction: column; gap: 12px; }
+.pcode-qr .hint, .pcode-code .hint { margin-bottom: 6px; }
+@media (max-width: 639px) {
+  /* The app is often on this same phone: the code is what the user needs. */
+  .pcode-code { order: -1; }
+  .pcode-qr .qrshow { width: min(180px, 100%); margin: 0; }
+  .codebig { font-size: 30px; }
+}
+.capwarn { background: var(--warn-c); color: var(--fg); border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 6px; }
+.capwarn-h { display: flex; gap: 8px; align-items: flex-start; font-weight: 700; }
+.capwarn-h .ic { color: var(--warn); margin-top: 3px; }
+.capwarn .pstate .ic { color: var(--warn); }
+.slotlist { list-style: none; margin: 2px 0 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.slotlist li { display: flex; justify-content: space-between; gap: 12px; padding: 4px 0; border-top: 1px solid color-mix(in srgb, var(--warn) 25%, transparent); }
+.slotnext .num { font-weight: 500; }
 .ppanel { padding: 20px; display: flex; flex-direction: column; gap: 14px; }
 .ppanel h2 { margin: 0; font-size: 18px; }
 .ppanel p { margin: 0; }
@@ -301,7 +335,7 @@ legend { padding: 0; font-weight: 500; margin-bottom: 4px; }
 .formact { display: flex; gap: 8px; margin-top: 14px; flex-wrap: wrap; }
 .devpanel { border: 2px dashed var(--tertiary); }
 /* The pairing QR code: large, square, black on white in both themes (the SVG draws its own white). */
-.qrshow { width: min(300px, 100%); aspect-ratio: 1; margin: 12px 0 8px; }
+.qrshow { width: min(280px, 100%); aspect-ratio: 1; margin: 0; }
 .qrshow svg { display: block; width: 100%; height: 100%; border-radius: 8px; }
 .qrwait { display: flex; align-items: center; justify-content: center; height: 100%; padding: 16px; text-align: center; color: var(--muted); border: 2px dashed var(--line-strong); border-radius: 8px; }
 .codeshow { display: flex; align-items: center; gap: 12px 16px; flex-wrap: wrap; }
