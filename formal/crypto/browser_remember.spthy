@@ -1,0 +1,372 @@
+theory AshidoriBrowserRemember
+begin
+
+/*
+ * 「このブラウザを記憶」 (docs/design/browser-remember.md): a paired browser
+ * keeps the batch key BK = kdf(K) (v1's DEK) only wrapped,
+ *   w = senc(BK, KEK),  KEK = h(<'kek', prf(cs, salt), s, reg>),
+ * where prf(cs, salt) is the passkey's PRF output and s the share the server
+ * keeps for this registration reg. Unlocking either
+ *   (PRF)      asks the server for s with a user-verified passkey assertion
+ *              over a fresh challenge, and unwraps; or
+ *   (approval) sends an ephemeral key pkE signed with the browser's identity
+ *              key skI to the app, which seals BK to pkE with HPKE after the
+ *              user approved; the browser keeps the key only if it matches
+ *              the check value kcv = h(<'kcv', reg, BK>) stored at
+ *              registration.
+ * The app learns pkI from the server's record, authenticated with a MAC
+ * under BK (regmac), which the browser made while it held BK.
+ *
+ * Attacker: Dolev-Yao network, plus
+ *   ShareLeak(reg)    the server (or a leak of D1) gives away s and T at any
+ *                     time: the malicious server holds every share;
+ *   SrvKeyLeak()      the server's TLS key: the malicious server reads every
+ *                     request (tokens, assertions);
+ *   DiskLeak(reg)     a copy of the browser's storage (IndexedDB): the
+ *                     wrapped key, the remember token T, the PRF salt, skI
+ *                     (non-extractable keys are still on the disk), kcv;
+ *   PasskeyLeak(reg)  the passkey: its PRF secret and its signing key (a lost
+ *                     security key, a synced passkey's account);
+ *   BLeak(reg)        the unlocked page leaks what it holds (XSS, malicious
+ *                     served JS, a stolen unlocked laptop): BK and the KEK.
+ * The honest server is a process that keeps s and releases it, while the
+ * registration is active, to a request that carries the token T and an
+ * assertion over a fresh challenge. TLS is abstracted as: the request is
+ * sealed to the server's key pk(kS) (server authentication, confidential)
+ * and carries a fresh key pkX of the client, to which the response is
+ * sealed (forward secrecy: a later leak of T does not open a recorded
+ * response; whoever holds T can make its own request). The registration's
+ * state is one linear fact SrvActive(reg) that a release takes and puts
+ * back and that revocation (or expiry) takes for good, as D1's conditional
+ * statements do; no_release_after_revoke shows that no share is released
+ * after it (a malicious server is ShareLeak).
+ *
+ * Abstractions:
+ *   - the passkey is a per-credential secret cs (PRF: prf(cs, salt), a public
+ *     function, so whoever has cs and the salt has the output) and a signing
+ *     key ck; the authenticator answers only the honest page (WebAuthn's
+ *     origin binding and user verification), so the attacker uses it only
+ *     after PasskeyLeak;
+ *   - pairing is taken as proven (browser_pairing.spthy): BK reaches the
+ *     paired browser only (rule Pair);
+ *   - the number matching of the approval is the weakest user: the user
+ *     approves in the app whenever a browser of that registration is waiting
+ *     for an approval (!BWants), without binding pkE (2 digits can be ground
+ *     by the server). The QR path is not separate: it only strengthens this;
+ *   - timers, lock, extension, the 12 h limit and the browser's wipe are
+ *     server or client state, not modelled (a disk copy is kept forever).
+ *
+ * Mutations (each must break the lemma named in run.sh):
+ *   -D=COOKIEONLY  the server releases s on the token alone, without the
+ *                  assertion: unlock_auth and revocation_effective break
+ *                  (a disk copy taken before revocation fetches s; the
+ *                  passkey taken after revocation then opens the blob).
+ *   -D=NOSHARE     KEK from the PRF output only: revocation_effective breaks.
+ *   -D=NOPRF       KEK from the share only: dek_secrecy breaks (the server's
+ *                  share and a disk copy suffice).
+ *   -D=NOSIG       the app does not check the request's signature:
+ *                  approval_agreement and dek_secrecy_server break (the
+ *                  server substitutes its own pkE while the user approves).
+ *   -D=NOREGMAC    the app takes pkI from the server unchecked: the same.
+ *   -D=NOKCV       the browser takes any key sealed to pkE: grant_genuine
+ *                  breaks (the server hands it a key of its own).
+ */
+
+builtins: hashing, symmetric-encryption, signing
+functions: hseal/3, hopen/3, kdf/1, prf/2
+equations:
+  hopen(hseal(pk(sk), info, m), sk, info) = m
+
+// The KEK and the app's checks, per mutation.
+// (One macros block per #ifdef: the preprocessor does not work inside one.)
+#ifdef NOSHARE
+macros: kekOf(prfo, s, reg) = h(<'kek', prfo, reg>)
+#endif
+#ifdef NOPRF
+macros: kekOf(prfo, s, reg) = h(<'kek', s, reg>)
+#endif
+#ifdef not NOSHARE & not NOPRF
+macros: kekOf(prfo, s, reg) = h(<'kek', prfo, s, reg>)
+#endif
+#ifdef NOREGMAC
+macros: regmacOf(mac, bk, reg, pkI) = mac
+#else
+macros: regmacOf(mac, bk, reg, pkI) = h(<'regmac', bk, reg, pkI>)
+#endif
+#ifdef NOSIG
+macros: sigOk(sig, reg, pkE, pkI) = true
+#else
+macros: sigOk(sig, reg, pkE, pkI) = verify(sig, <'unlockreq', reg, pkE>, pkI)
+#endif
+
+restriction Equal:
+  "All x y #i. Eq(x, y) @ i ==> x = y"
+
+
+// The user's app holds K; BK = kdf(K).
+rule Create_User:
+    [ Fr(~K) ]
+  --[ NewKey(~K) ]->
+    [ !App(~K) ]
+
+// Pairing (proven in browser_pairing.spthy): the browser holds BK.
+rule Pair:
+    [ !App(K), Fr(~tid) ]
+  --[ Paired(~tid, kdf(K)) ]->
+    [ BPaired(~tid, kdf(K)) ]
+
+// Registration, while the browser holds BK: a passkey (cs, ck), a random
+// PRF salt, a share s (sent to the server over TLS, kept there only), the
+// remember token T, the identity key skI, kcv and the MAC for the app.
+rule Register:
+    let kek = kekOf(prf(~cs, ~salt), ~s, ~reg)
+        w = senc(bk, kek)
+        kc = h(<'kcv', ~reg, bk>)
+        regmac = h(<'regmac', bk, ~reg, pk(~skI)>)
+    in
+    [ BPaired(tid, bk), Fr(~reg), Fr(~cs), Fr(~ck), Fr(~salt), Fr(~s), Fr(~T), Fr(~skI) ]
+  --[ Registered(~reg, bk), KEKOf(~reg, kek), ShareOf(~reg, ~s) ]->
+    [ !Authn(~reg, ~cs, ~ck),
+      !Disk(~reg, ~T, w, ~salt, ~skI, kc),
+      !SrvReg(~reg, ~s, pk(~ck), ~T), SrvActive(~reg),
+      BUnlocked(tid, ~reg, bk, kek),
+      Out(<~reg, pk(~skI), regmac>) ]
+
+// ---- Attacker capabilities ----
+
+// What a malicious server knows of a registration: the share and the token
+// (it also sees every assertion, through SrvKeyLeak).
+rule ShareLeak:
+    [ !SrvReg(reg, s, pkC, T) ]
+  --[ ShareLeak(reg) ]->
+    [ Out(<s, T>) ]
+
+// The server's TLS key: a malicious server reads every request.
+rule SrvKeyLeak:
+    [ !SrvKey(kS) ]
+  --[ SrvKeyLeak() ]->
+    [ Out(kS) ]
+
+rule DiskLeak:
+    [ !Disk(reg, T, w, salt, skI, kc) ]
+  --[ DiskLeak(reg) ]->
+    [ Out(<T, w, salt, skI, kc>) ]
+
+rule PasskeyLeak:
+    [ !Authn(reg, cs, ck) ]
+  --[ PasskeyLeak(reg) ]->
+    [ Out(<cs, ck>) ]
+
+rule BLeak:
+    [ BUnlocked(tid, reg, bk, kek) ]
+  --[ BLeak(reg) ]->
+    [ Out(<bk, kek>) ]
+
+// ---- Server ----
+
+// The server's TLS key (the server is honest here; a malicious server is
+// ShareLeak: the share is all it holds of a registration).
+rule S_Key:
+    [ Fr(~kS) ]
+  -->
+    [ !SrvKey(~kS), Out(pk(~kS)) ]
+
+// A challenge for an unlock of reg, single use.
+rule S_Challenge:
+    [ Fr(~ch), !SrvReg(reg, s, pkC, T) ]
+  -->
+    [ Chal(reg, ~ch), Out(<reg, ~ch>) ]
+
+// The share goes to the holder of T, only while reg is active, and (unless
+// COOKIEONLY) only with an assertion of reg's passkey over the challenge.
+#ifdef COOKIEONLY
+rule S_Unlock:
+    [ !SrvKey(kS), In(hseal(pk(kS), 'tls', <'unlock', reg, ch, pkX, T, sig>)), Chal(reg, ch),
+      !SrvReg(reg, s, pkC, T), SrvActive(reg) ]
+  --[ Release(reg, ch) ]->
+    [ SrvActive(reg), Out(hseal(pkX, <'resp', reg, ch>, s)) ]
+#else
+rule S_Unlock:
+    [ !SrvKey(kS), In(hseal(pk(kS), 'tls', <'unlock', reg, ch, pkX, T, sig>)), Chal(reg, ch),
+      !SrvReg(reg, s, pkC, T), SrvActive(reg) ]
+  --[ Eq(verify(sig, <'assert', reg, ch>, pkC), true), Release(reg, ch) ]->
+    [ SrvActive(reg), Out(hseal(pkX, <'resp', reg, ch>, s)) ]
+#endif
+
+// Revocation (by the app, the browser, an admin, or a timer): the share is
+// never released again: it takes the active fact for good.
+rule S_Revoke:
+    [ SrvActive(reg) ]
+  --[ Revoke(reg) ]->
+    [ ]
+
+// ---- Browser: PRF unlock ----
+
+// The page asks the passkey (user verification) for the assertion over the
+// challenge and the PRF output for its salt, and proves T.
+rule B_UnlockPrf_Ask:
+    [ !Disk(reg, T, w, salt, skI, kc), !Authn(reg, cs, ck), !SrvKey(kS), In(<reg, ch>), Fr(~tid), Fr(~x) ]
+  --[ Assert(reg, ch) ]->
+    [ BWaitShare(~tid, reg, ch, prf(cs, salt), ~x),
+      Out(hseal(pk(kS), 'tls', <'unlock', reg, ch, pk(~x), T, sign(<'assert', reg, ch>, ck)>)) ]
+
+rule B_UnlockPrf_Open:
+    let kek = kekOf(prfo, s, reg)
+    in
+    [ BWaitShare(tid, reg, ch, prfo, x), !Disk(reg, T, senc(bk, kek), salt, skI, kc),
+      In(hseal(pk(x), <'resp', reg, ch>, s)) ]
+  --[ BUnlockPrf(reg, bk) ]->
+    [ BUnlocked(tid, reg, bk, kek) ]
+
+// ---- Browser and app: approval unlock ----
+
+// The locked browser makes an ephemeral key, signs the request with skI,
+// and waits; the user sees that it waits (the number, or the QR code).
+rule B_Approval_Ask:
+    [ !Disk(reg, T, w, salt, skI, kc), Fr(~e), Fr(~tid) ]
+  --[ BReq(reg, pk(~e)) ]->
+    [ BWaitGrant(~tid, reg, ~e), !BWants(reg),
+      Out(<'req', reg, pk(~e), sign(<'unlockreq', reg, pk(~e)>, skI)>) ]
+
+// The app checks the registration record's MAC under BK, then the request's
+// signature under pkI, and seals BK to pkE once the user approved.
+rule A_Approve:
+    let bk = kdf(K)
+    in
+    [ !App(K), In(<reg, pkI, mac>), In(<'req', reg, pkE, sig>), !BWants(reg) ]
+  --[ Eq(mac, regmacOf(mac, bk, reg, pkI)), Eq(sigOk(sig, reg, pkE, pkI), true),
+      AppSeal(reg, pkE, bk) ]->
+    [ Out(hseal(pkE, <'rmgrant', reg, pkE>, bk)) ]
+
+// The browser opens the grant and keeps the key only if it matches kcv.
+#ifdef NOKCV
+rule B_Approval_Open:
+    [ BWaitGrant(tid, reg, e), !Disk(reg, T, w, salt, skI, kc), In(hseal(pk(e), <'rmgrant', reg, pk(e)>, bk)) ]
+  --[ BUnlockApproval(reg, bk) ]->
+    [ BUnlockedA(tid, reg, bk) ]
+#else
+rule B_Approval_Open:
+    [ BWaitGrant(tid, reg, e), !Disk(reg, T, w, salt, skI, h(<'kcv', reg, bk>)), In(hseal(pk(e), <'rmgrant', reg, pk(e)>, bk)) ]
+  --[ BUnlockApproval(reg, bk) ]->
+    [ BUnlockedA(tid, reg, bk) ]
+#endif
+
+rule BLeakA:
+    [ BUnlockedA(tid, reg, bk) ]
+  --[ BLeak(reg) ]->
+    [ Out(bk) ]
+
+// ---- Sanity ----
+
+lemma executable_prf:
+  exists-trace
+  "Ex reg bk #i. BUnlockPrf(reg, bk) @ i
+     & not (Ex #l. SrvKeyLeak() @ l) & not (Ex r #l. ShareLeak(r) @ l) & not (Ex r #l. DiskLeak(r) @ l)
+     & not (Ex r #l. PasskeyLeak(r) @ l) & not (Ex r #l. BLeak(r) @ l)"
+
+lemma executable_approval:
+  exists-trace
+  "Ex reg bk #i #j. BUnlockApproval(reg, bk) @ i & Registered(reg, bk) @ j
+     & not (Ex r #l. ShareLeak(r) @ l) & not (Ex r #l. DiskLeak(r) @ l)
+     & not (Ex r #l. PasskeyLeak(r) @ l) & not (Ex r #l. BLeak(r) @ l)"
+
+lemma executable_revoke:
+  exists-trace
+  "Ex reg bk #i #r. BUnlockPrf(reg, bk) @ i & Revoke(reg) @ r & #i < #r
+     & not (Ex r2 #l. ShareLeak(r2) @ l) & not (Ex r2 #l. DiskLeak(r2) @ l)
+     & not (Ex r2 #l. PasskeyLeak(r2) @ l) & not (Ex r2 #l. BLeak(r2) @ l)"
+
+// The server's state (helper, by induction over the chain of the
+// registration's active fact): no share is released after the revocation.
+lemma no_release_after_revoke [use_induction, reuse]:
+  "All reg ch #i #r. Release(reg, ch) @ i & Revoke(reg) @ r ==> #i < #r"
+
+// ---- Properties ----
+
+// DEK secrecy: the attacker learns BK only after one of the registrations of
+// that BK (every browser of the user shares it) leaked from an unlocked page,
+// leaked both its disk and its passkey, or leaked its disk (skI) and the app
+// sealed BK to a request that browser did not make. The server may leak
+// every share, token and request (ShareLeak, SrvKeyLeak) at any time.
+lemma dek_secrecy:
+  "All K #i #j. NewKey(K) @ i & K(kdf(K)) @ j ==>
+     (Ex reg #g #l. Registered(reg, kdf(K)) @ g & BLeak(reg) @ l & #l < #j)
+     | (Ex reg #g #l #m. Registered(reg, kdf(K)) @ g & DiskLeak(reg) @ l & PasskeyLeak(reg) @ m
+          & #l < #j & #m < #j)
+     | (Ex reg pkE #g #l #a. Registered(reg, kdf(K)) @ g & DiskLeak(reg) @ l
+          & AppSeal(reg, pkE, kdf(K)) @ a & #l < #j & #a < #j
+          & not (Ex #b. BReq(reg, pkE) @ b))"
+
+// Against the server alone (it holds every share and token, reads every
+// request, and may also have the passkey): unless the storage of a browser
+// of that BK, or one of its unlocked pages, leaked first, BK stays secret.
+lemma dek_secrecy_server:
+  "All K #i #j. NewKey(K) @ i & K(kdf(K)) @ j ==>
+     (Ex reg #g #l. Registered(reg, kdf(K)) @ g & BLeak(reg) @ l & #l < #j)
+     | (Ex reg #g #l. Registered(reg, kdf(K)) @ g & DiskLeak(reg) @ l & #l < #j)"
+
+// Authentication of the PRF unlock: the server releases a share only for a
+// challenge that reg's passkey asserted (with user verification), unless the
+// passkey leaked before; each challenge at most once.
+#ifdef COOKIEONLY
+// (The default heuristic does not find the attack in time.)
+lemma unlock_auth [heuristic=S]:
+  "All reg ch #i. Release(reg, ch) @ i ==>
+     ((Ex #j. Assert(reg, ch) @ j & #j < #i) | (Ex #l. PasskeyLeak(reg) @ l & #l < #i))
+     & not (Ex #i2. Release(reg, ch) @ i2 & not (#i2 = #i))"
+#else
+lemma unlock_auth:
+  "All reg ch #i. Release(reg, ch) @ i ==>
+     ((Ex #j. Assert(reg, ch) @ j & #j < #i) | (Ex #l. PasskeyLeak(reg) @ l & #l < #i))
+     & not (Ex #i2. Release(reg, ch) @ i2 & not (#i2 = #i))"
+#endif
+
+// Revocation, against an honest server: once reg is revoked, its KEK (hence
+// the stored blob, on the PRF path) is out of reach even of an attacker who
+// copied the disk at any time and gets the passkey after the revocation;
+// unless the server leaked the share or its TLS key, the page leaked while
+// unlocked, or the attacker had the passkey before the revocation. It says
+// nothing of BK obtained otherwise (the approval path, another registration).
+#ifdef COOKIEONLY
+// (The default heuristic does not find the attack in time.)
+lemma revocation_effective [heuristic=S]:
+  "All reg kek #r #x #k. Revoke(reg) @ r & KEKOf(reg, kek) @ x & K(kek) @ k ==>
+     (Ex #l. ShareLeak(reg) @ l)
+     | (Ex #l. SrvKeyLeak() @ l)
+     | (Ex #l. BLeak(reg) @ l)
+     | (Ex #l. PasskeyLeak(reg) @ l & #l < #r)"
+#else
+lemma revocation_effective:
+  "All reg kek #r #x #k. Revoke(reg) @ r & KEKOf(reg, kek) @ x & K(kek) @ k ==>
+     (Ex #l. ShareLeak(reg) @ l)
+     | (Ex #l. SrvKeyLeak() @ l)
+     | (Ex #l. BLeak(reg) @ l)
+     | (Ex #l. PasskeyLeak(reg) @ l & #l < #r)"
+#endif
+
+// The scope of revocation: it does not reach an attacker who already held
+// the passkey and the disk before it (it fetched the share in time). This
+// lemma is expected to be falsified.
+lemma revocation_scope [heuristic=S]:
+  "All reg kek #r #x #k. Revoke(reg) @ r & KEKOf(reg, kek) @ x & K(kek) @ k ==>
+     (Ex #l. ShareLeak(reg) @ l) | (Ex #l. SrvKeyLeak() @ l) | (Ex #l. BLeak(reg) @ l)"
+
+// The app seals BK only to an ephemeral key of the registered browser,
+// unless that browser's storage (skI) leaked before, or BK may have: the MAC
+// only shows that someone with BK made the record, so once BK leaked (from
+// an unlocked page, or from any browser whose skI leaked and whose forged
+// request the user approved), records can be forged.
+lemma approval_agreement:
+  "All reg pkE bk #i. AppSeal(reg, pkE, bk) @ i ==>
+     (Ex #j. BReq(reg, pkE) @ j & #j < #i)
+     | (Ex r #g #l. Registered(r, bk) @ g & BLeak(r) @ l & #l < #i)
+     | (Ex r #g #l. Registered(r, bk) @ g & DiskLeak(r) @ l & #l < #i)"
+
+// A key the browser accepts on either path is the one it registered.
+lemma grant_genuine:
+  "All reg bk #i. BUnlockApproval(reg, bk) @ i ==> Ex #j. Registered(reg, bk) @ j"
+
+lemma prf_genuine:
+  "All reg bk #i. BUnlockPrf(reg, bk) @ i ==> Ex #j. Registered(reg, bk) @ j"
+
+end

@@ -135,23 +135,60 @@ QR+EARLYNB grant_agreement falsified
 QR+EARLYNB batch_key_secrecy falsified
 "
 
-# Runs crypto/browser_pairing.spthy once per flag of $PAIRING_EXPECT and
-# checks each listed lemma.
-run_tamarin_pairing() {
-  local flag flags f log t0 t1 summary lemma want line got name defs
-  flags=$(echo "$PAIRING_EXPECT" | awk 'NF {print $1}' | awk '!seen[$0]++')
+# Expected result per lemma of crypto/browser_remember.spthy (「このブラウザを
+# 記憶」, docs/design/browser-remember.md), in the same form. Each mutation
+# drops one mechanism and must break the lemma that depends on it.
+REMEMBER_EXPECT="
+- executable_prf verified
+- executable_approval verified
+- executable_revoke verified
+- no_release_after_revoke verified
+- dek_secrecy verified
+- dek_secrecy_server verified
+- unlock_auth verified
+- revocation_effective verified
+- revocation_scope falsified
+- approval_agreement verified
+- grant_genuine verified
+- prf_genuine verified
+COOKIEONLY unlock_auth falsified
+COOKIEONLY revocation_effective falsified
+COOKIEONLY dek_secrecy verified
+NOSHARE revocation_effective falsified
+NOSHARE dek_secrecy verified
+NOPRF dek_secrecy falsified
+NOPRF dek_secrecy_server verified
+NOSIG approval_agreement falsified
+NOSIG dek_secrecy_server falsified
+NOREGMAC approval_agreement falsified
+NOREGMAC dek_secrecy_server falsified
+NOKCV grant_genuine falsified
+"
+
+# run_tamarin_flags <model> <label> <expect>: runs crypto/<model>.spthy once
+# per flag of <expect> and checks each listed lemma.
+run_tamarin_flags() {
+  local model="$1" label="$2" expect="$3"
+  local flag flags f log t0 t1 summary lemma want line got name defs proves
+  flags=$(echo "$expect" | awk 'NF {print $1}' | awk '!seen[$0]++')
   for flag in $flags; do
     if [ "$flag" = - ]; then
-      log="$LOGS/browser_pairing.log"; name="tamarin pairing"; defs=()
+      log="$LOGS/$model.log"; name="tamarin $label"; defs=()
     else
-      log="$LOGS/browser_pairing-$flag.log"; name="tamarin pairing -D=${flag//+/ -D=}"
+      log="$LOGS/$model-$flag.log"; name="tamarin $label -D=${flag//+/ -D=}"
       IFS=+ read -ra defs <<<"$flag"
       defs=("${defs[@]/#/-D=}")
     fi
+    # Only the lemmas listed for this flag: a mutation may make another
+    # lemma's proof search diverge.
+    proves=()
+    while read -r f lemma want; do
+      [ "$f" = "$flag" ] && proves+=("--prove=$lemma")
+    done <<<"$expect"
     t0=$(date +%s)
     # The derivation checks of the larger variants take longer than the 5 s
     # default on a busy machine; a timeout there is reported as ill-formed.
-    "$TAMARIN" --with-maude="$MAUDE" --derivcheck-timeout=120 "${defs[@]}" --prove "$HERE/crypto/browser_pairing.spthy" >"$log" 2>&1 || true
+    "$TAMARIN" --with-maude="$MAUDE" --derivcheck-timeout=120 "${defs[@]}" "${proves[@]}" "$HERE/crypto/$model.spthy" >"$log" 2>&1 || true
     t1=$(date +%s)
     summary=$(sed -n '/summary of summaries/,$p' "$log")
     if ! grep -q "All wellformedness checks were successful" "$log"; then
@@ -166,7 +203,7 @@ run_tamarin_pairing() {
       else
         report "$name/$lemma" FAIL $((t1 - t0)) "got '${got:-none}', expected $want; see $log"
       fi
-    done <<<"$PAIRING_EXPECT"
+    done <<<"$expect"
   done
 }
 
@@ -228,7 +265,8 @@ run_tamarin() {
     fi
   done
 
-  run_tamarin_pairing
+  run_tamarin_flags browser_pairing pairing "$PAIRING_EXPECT"
+  run_tamarin_flags browser_remember remember "$REMEMBER_EXPECT"
 }
 
 # ---- TLA+ ----
