@@ -9,7 +9,7 @@ import { deleteOldViewerPairings } from "./viewer-pairings";
 import { deleteOldInvites } from "./invites";
 import { deleteExpiredRateLimits } from "./ratelimit";
 import { assetLinks, pair } from "./pair";
-import { jsonError } from "./util";
+import { errorResponse } from "./errorpage";
 import { v1 } from "./v1";
 import { viewer } from "./viewer";
 
@@ -73,11 +73,12 @@ app.get("/.well-known/assetlinks.json", (c) => c.json(assetLinks(c.env)));
 // The web viewer at `/` (see viewer.ts).
 app.route("/", viewer);
 
-app.notFound((c) => jsonError(c, 404, "not found"));
+// JSON for API clients; a page with a way forward for a browser navigation.
+app.notFound((c) => errorResponse(c, 404, "not found"));
 app.onError((err, c) => {
   // Never log request data (IPs, bodies): only the error itself.
   console.error("unhandled error", err);
-  return jsonError(c, 500, "internal error");
+  return errorResponse(c, 500, "internal error");
 });
 
 /**

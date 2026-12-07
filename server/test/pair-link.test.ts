@@ -63,8 +63,7 @@ describe("GET /pair", () => {
     const invite = await createInvite();
     expect(invite.link).toBe(`https://ashidori.example/pair#i=${invite.code}`);
     expect(new URL(invite.link).hash).toMatch(new RegExp(INVITE_FRAGMENT_RE.slice(1, -1)));
-    const html = await (await adminCall("/admin/")).text();
-    expect(html).toContain('location.origin + "/pair#i=" + body.code');
+    // The admin page builds the same link (web/src/admin/model.ts, tested in web/test/admin.test.ts).
   });
 
   it("uses a fresh nonce per response", async () => {
@@ -81,11 +80,6 @@ describe("GET /pair", () => {
     const id = await createUser("alice");
     const { code } = (await (await adminCall(`/admin/users/${id}/pairing`, { method: "POST" })).json()) as { code: string };
     expect(`#c=${code}`).toMatch(/^#c=([0-9ABCDEFGHJKMNPQRSTVWXYZ]{8})$/);
-  });
-
-  it("the admin page builds the registration link from the origin and the code", async () => {
-    const html = await (await adminCall("/admin/")).text();
-    expect(html).toContain('location.origin + "/pair#c=" + body.code');
   });
 });
 

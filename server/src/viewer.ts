@@ -14,7 +14,7 @@ import { Hono } from "hono";
 import type { AppEnv } from "./env";
 
 /** The Static Assets binding (wrangler.jsonc "assets.binding"). */
-interface AssetsEnv {
+export interface AssetsEnv {
   ASSETS?: Fetcher;
 }
 
@@ -55,7 +55,17 @@ export function viewerCsp(origin: string): string {
 
 export const viewer = new Hono<AppEnv>();
 
-async function serve(req: Request, env: AssetsEnv, path: string, cache: string): Promise<Response> {
+/**
+ * Serves the built file at `path` of the Static Assets binding with `csp`
+ * (the viewer's by default; the admin page passes its own, admin.ts).
+ */
+export async function serve(
+  req: Request,
+  env: AssetsEnv,
+  path: string,
+  cache: string,
+  csp = viewerCsp(new URL(req.url).origin),
+): Promise<Response> {
   if (!env.ASSETS) return new Response("viewer not built", { status: 503, headers: { "Content-Type": "text/plain; charset=utf-8" } });
   const url = new URL(req.url);
   url.pathname = path;
@@ -67,7 +77,7 @@ async function serve(req: Request, env: AssetsEnv, path: string, cache: string):
   }
   // A response of a binding has immutable headers; copy it.
   const out = new Response(res.body, res);
-  out.headers.set("Content-Security-Policy", viewerCsp(new URL(req.url).origin));
+  out.headers.set("Content-Security-Policy", csp);
   out.headers.set("Cache-Control", res.ok ? cache : "no-store");
   out.headers.set("Cross-Origin-Resource-Policy", "same-origin");
   return out;

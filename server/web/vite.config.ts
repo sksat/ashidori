@@ -49,7 +49,7 @@ function maplibreVendor(): Plugin {
 // rest of the viewer: no inline script, no eval, no change to the CSP.
 const QRCODE_ID = "virtual:qrcode-generator";
 
-function qrcodeVendor(): Plugin {
+export function qrcodeVendor(): Plugin {
   return {
     name: "ashidori-qrcode-generator",
     resolveId: (id) => (id === QRCODE_ID ? `\0${QRCODE_ID}` : null),
