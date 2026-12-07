@@ -15,7 +15,7 @@ export function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Attrs | 
   if (attrs) {
     for (const [k, v] of Object.entries(attrs)) {
       if (k === "css") {
-        for (const [p, x] of Object.entries(v as Record<string, string>)) el.style.setProperty(p, x);
+        for (const [p, x] of Object.entries((v ?? {}) as Record<string, string>)) el.style.setProperty(p, x);
       } else if (k.startsWith("on") && typeof v === "function") {
         el.addEventListener(k.slice(2), v as EventListener);
       } else if (v === true) el.setAttribute(k, "");
@@ -65,9 +65,39 @@ const ICONS: Record<string, string> = {
   refresh: "M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7",
   pin: "M12 22s7-7.5 7-13a7 7 0 0 0-14 0c0 5.5 7 13 7 13zM12 11.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z",
   layers: "M12 3 2 8l10 5 10-5-10-5zM2 13l10 5 10-5M2 17.5l10 5 10-5",
-  theme: "M12 21a9 9 0 1 0 0-18v18z M12 3a9 9 0 0 1 0 18",
+  /** Automatic: a circle, half of it hatched (light and dark). */
+  theme: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 3v18M12 7h4.6M12 10.5h6.6M12 14h6.8M12 17.5h4.8",
+  sun: "M12 16.5a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9zM12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8",
+  moon: "M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11z",
+  chevD: "M6 9l6 6 6-6",
   key: "M14 10a4 4 0 1 0-3.5 4L12 15.5h2v2h2v2h3v-3l-5.5-5.5",
 };
+
+// ---- theme ----
+
+/** Whether the page is dark now (the explicit choice, else the system's). */
+export function isDarkTheme(): boolean {
+  const t = document.documentElement.getAttribute("data-theme");
+  return t === "dark" || (t !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
+}
+
+/** Calls `f` when the page turns dark or light (the toggle or the system). */
+export function onThemeChange(f: () => void): () => void {
+  let dark = isDarkTheme();
+  const check = () => {
+    if (isDarkTheme() === dark) return;
+    dark = !dark;
+    f();
+  };
+  const mq = matchMedia("(prefers-color-scheme: dark)");
+  mq.addEventListener("change", check);
+  const mo = new MutationObserver(check);
+  mo.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+  return () => {
+    mq.removeEventListener("change", check);
+    mo.disconnect();
+  };
+}
 
 export function icon(name: keyof typeof ICONS | string, cls = ""): SVGSVGElement {
   const svg = document.createElementNS(SVG, "svg");

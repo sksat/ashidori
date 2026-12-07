@@ -104,9 +104,11 @@ describe("what a map shows", () => {
     const urls: string[] = [];
     for (const s of MAP_STYLES) {
       if (s.key === "offline") continue;
-      const st = onlineStyle(s.key);
-      if (typeof st === "string") urls.push(st);
-      else for (const src of Object.values(st.sources)) urls.push(...((src as { tiles?: string[] }).tiles ?? []));
+      for (const dark of [false, true]) {
+        const st = onlineStyle(s.key, dark);
+        if (typeof st === "string") urls.push(st);
+        else for (const src of Object.values(st.sources)) urls.push(...((src as { tiles?: string[] }).tiles ?? []));
+      }
     }
     for (const u of urls) expect(ONLINE_ORIGINS).toContain(new URL(u.replace(/[{}]/g, "")).origin);
     const viewer = readFileSync(join(import.meta.dirname, "../../src/viewer.ts"), "utf8");

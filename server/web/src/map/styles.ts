@@ -68,8 +68,18 @@ function gsiRaster(layer: string, ext: string): StyleSpecification {
   };
 }
 
+/**
+ * How a base map looks in the dark theme: OpenFreeMap has a dark style of
+ * its own (same origin); the GSI tiles and the offline basemap have none,
+ * so they are dimmed under the routes (map/gl.ts).
+ */
+export function darkVariant(key: MapStyleKey): "own" | "dimmed" {
+  return key.startsWith("ofm-") ? "own" : "dimmed";
+}
+
 /** MapLibre style of an online map: a URL or an inline style. */
-export function onlineStyle(key: Exclude<MapStyleKey, "offline">): string | StyleSpecification {
+export function onlineStyle(key: Exclude<MapStyleKey, "offline">, dark = false): string | StyleSpecification {
+  if (dark && darkVariant(key) === "own") return `${OFM}/styles/dark`;
   switch (key) {
     case "ofm-liberty":
       return `${OFM}/styles/liberty`;
@@ -162,8 +172,8 @@ export type BasePlan =
    */
   | { kind: "offline-missing"; offered: boolean };
 
-export function planBase(key: MapStyleKey, basemapHere: boolean, offered: boolean): BasePlan {
-  if (key !== "offline") return { kind: "online", key, style: onlineStyle(key) };
+export function planBase(key: MapStyleKey, basemapHere: boolean, offered: boolean, dark = false): BasePlan {
+  if (key !== "offline") return { kind: "online", key, style: onlineStyle(key, dark) };
   if (basemapHere) return { kind: "offline" };
   return { kind: "offline-missing", offered };
 }
