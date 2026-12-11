@@ -1,5 +1,5 @@
-// The viewer: タイムライン, マップ and 端末, as in the app's bottom tabs
-// (docs/web-ui.md). Without a registration it shows the pairing steps.
+// The viewer: タイムライン (the list and the map of a day, week or month)
+// and 端末 (docs/web-ui.md). Without a registration it shows the pairing steps.
 
 import "./ui/styles.css";
 import { Api, ApiError, ListingError } from "./data/api";
@@ -8,34 +8,33 @@ import { ViewerStore } from "./data/store";
 import type { Ctx, Section, State } from "./ui/context";
 import { renderDevices } from "./ui/devices";
 import { $, h, icon, installTooltips, replace } from "./ui/dom";
-import { absTime } from "./ui/format";
-import { renderMapScreen } from "./ui/mapscreen";
+import { shortTime } from "./ui/format";
 import { renderPairing, renderUnregistered } from "./ui/pairing";
 import { disposeTimeline, ensureDays, refreshTimeline, renderTimeline } from "./ui/timeline";
 
 const SECTIONS: [Section, string, string][] = [
   ["timeline", "タイムライン", "history"],
-  ["map", "マップ", "map"],
   ["devices", "端末", "phone"],
 ];
-const TITLES: Record<Section, string> = { timeline: "タイムライン", map: "マップ", devices: "端末" };
+const TITLES: Record<Section, string> = { timeline: "タイムライン", devices: "端末" };
 
 const state: State = {
   section: sectionFromHash(),
   unit: "day",
   device: null,
+  key: "",
   sel: null,
-  map: { unit: "day", key: "" },
   devSel: null,
+  devOpen: false,
   load: { kind: "loading" },
   online: navigator.onLine,
 };
 /** Why the registration ended (the token got 401), until the user pairs again. */
 let expired: false | "revoked" | "expired" = false;
 
+/** `#devices` is 端末; anything else (also the former `#map`) is the timeline. */
 function sectionFromHash(): Section {
-  const s = location.hash.replace(/^#\/?/, "");
-  return s === "map" || s === "devices" ? s : "timeline";
+  return location.hash.replace(/^#\/?/, "") === "devices" ? "devices" : "timeline";
 }
 
 const ctx: Ctx = {
@@ -46,8 +45,9 @@ const ctx: Ctx = {
   render,
   go(section, focus = true) {
     state.section = section;
+    state.devOpen = false;
     const hash = section === "timeline" ? "" : `#${section}`;
-    if (location.hash !== hash) history.pushState(null, "", hash || location.pathname);
+    if (location.hash !== hash || history.state) history.pushState(null, "", hash || location.pathname);
     render();
     if (focus) $<HTMLElement>("#h1")?.focus();
   },
@@ -79,6 +79,7 @@ async function forget(): Promise<void> {
   ctx.store = null;
   ctx.session = null;
   state.device = null;
+  state.key = "";
   state.sel = null;
   await ctx.sessions.clear();
 }
@@ -99,10 +100,16 @@ function renderTop(): void {
       },
       cls === "tab" ? [icon(ic), label] : [h("span", { class: "pi" }, icon(ic)), label],
     );
-  const themeBtn = h("button", { class: "iconbtn", type: "button", "aria-label": "配色", "data-tip": themeLabel() }, icon("theme"));
+  const themeBtn = h("button", { class: "themebtn", type: "button" });
+  const showTheme = () => {
+    const t = currentTheme();
+    replace(themeBtn, icon(THEME_ICON[t]), h("span", null, THEME_LABEL[t]));
+    themeBtn.setAttribute("aria-label", `配色: ${THEME_LABEL[t]}`);
+  };
+  showTheme();
   themeBtn.addEventListener("click", () => {
     cycleTheme();
-    themeBtn.setAttribute("data-tip", themeLabel());
+    showTheme();
   });
   replace(
     $("#top")!,
@@ -117,22 +124,31 @@ function renderTop(): void {
   const bnav = $("#bnav")!;
   bnav.hidden = !registered;
   replace(bnav, registered ? SECTIONS.map(([s, l, i]) => link(s, l, i, "")) : null);
-  document.documentElement.style.setProperty("--toph", `${$("#top")!.offsetHeight}px`);
+}
+
+/** The heights the timeline's full-screen layout leaves out. */
+function measure(): void {
+  const root = document.documentElement.style;
+  root.setProperty("--toph", `${$("#top")!.offsetHeight}px`);
+  root.setProperty("--bannerh", `${$("#banner")!.offsetHeight}px`);
+  const bnav = $("#bnav")!;
+  root.setProperty("--bnavh", `${getComputedStyle(bnav).display === "none" || bnav.hidden ? 0 : bnav.offsetHeight}px`);
 }
 
 function renderBanner(): void {
   const b = $("#banner")!;
   if (!state.online && ctx.store?.fetchedAt)
-    replace(b, h("div", { class: "bar info", role: "status" }, icon("wifioff"), `オフライン: ${absTime(ctx.store.fetchedAt)} 時点の内容`));
+    replace(b, h("div", { class: "bar info", role: "status" }, icon("wifioff"), `オフライン: ${shortTime(ctx.store.fetchedAt)} 時点の内容`));
   else if (DEV_PANEL && ctx.session?.source === "dev") replace(b, h("div", { class: "bar dev" }, icon("key"), "開発用の登録で表示しています。"));
   else replace(b);
+  measure();
 }
 
 function render(): void {
   renderTop();
   renderBanner();
   const main = $("#main")!;
-  if (state.section !== "timeline") disposeTimeline();
+  if (state.section !== "timeline" || !ctx.session) disposeTimeline();
   if (!ctx.session) {
     document.title = expired === "expired" ? "登録の期限切れ" : expired ? "登録の解除" : "このブラウザを登録";
     if (expired) renderUnregistered({ ...ctx, go: () => ((expired = false), render()) }, main, expired);
@@ -140,13 +156,13 @@ function render(): void {
     return;
   }
   document.title = TITLES[state.section];
-  if (state.section === "map") renderMapScreen(ctx, main);
-  else if (state.section === "devices") renderDevices(ctx, main);
+  if (state.section === "devices") renderDevices(ctx, main);
   else renderTimeline(ctx, main);
+  measure();
 }
 
 function onStoreChange(): void {
-  if (state.section === "timeline") refreshTimeline(ctx);
+  if (state.section === "timeline" && ctx.session) refreshTimeline(ctx);
   else render();
 }
 
@@ -157,6 +173,8 @@ async function start(): Promise<void> {
   const store = new ViewerStore(new Api({ token: s.token }), s.batchKey);
   ctx.store = store;
   state.load = { kind: "loading" };
+  state.key = "";
+  state.sel = null;
   render();
   store.addEventListener("progress", () => state.section === "timeline" && refreshTimeline(ctx));
   store.addEventListener("change", onStoreChange);
@@ -173,6 +191,7 @@ async function start(): Promise<void> {
     state.load = { kind: "ready" };
     render();
     await ensureDays(ctx, 7);
+    if (ctx.store === store) onStoreChange();
   } catch (e) {
     if (ctx.store !== store || !ctx.session) return;
     state.load =
@@ -189,6 +208,8 @@ async function start(): Promise<void> {
 
 const THEMES = ["auto", "light", "dark"] as const;
 type Theme = (typeof THEMES)[number];
+const THEME_LABEL: Record<Theme, string> = { auto: "自動", light: "ライト", dark: "ダーク" };
+const THEME_ICON: Record<Theme, string> = { auto: "theme", light: "sun", dark: "moon" };
 
 function currentTheme(): Theme {
   try {
@@ -202,10 +223,6 @@ function currentTheme(): Theme {
 function applyTheme(t: Theme): void {
   if (t === "auto") document.documentElement.removeAttribute("data-theme");
   else document.documentElement.setAttribute("data-theme", t);
-}
-
-function themeLabel(): string {
-  return { auto: "配色: 自動", light: "配色: ライト", dark: "配色: ダーク" }[currentTheme()];
 }
 
 function cycleTheme(): void {
@@ -234,6 +251,10 @@ function shell(): void {
   installTooltips();
   addEventListener("popstate", () => {
     state.section = sectionFromHash();
+    // A device's details on a phone are a history entry of their own.
+    const dev = (history.state as { dev?: unknown } | null)?.dev;
+    state.devOpen = state.section === "devices" && typeof dev === "string";
+    if (state.devOpen) state.devSel = dev as string;
     render();
   });
   addEventListener("online", () => {
@@ -244,7 +265,7 @@ function shell(): void {
     state.online = false;
     renderBanner();
   });
-  addEventListener("resize", () => document.documentElement.style.setProperty("--toph", `${$("#top")!.offsetHeight}px`));
+  addEventListener("resize", measure);
 }
 
 async function boot(): Promise<void> {

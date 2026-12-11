@@ -277,7 +277,7 @@ export class ViewerStore extends EventTarget {
 
   /**
    * Opens batches until `want` more days are known, or nothing is left.
-   * Reports progress as "復号中 ready / want 日".
+   * Reports progress (shown as "読み込み中 ready / want 日").
    */
   async loadMore(deviceId: string, want: number): Promise<void> {
     const a = this.archives.get(deviceId);
