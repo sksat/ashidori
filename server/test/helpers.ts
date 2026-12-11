@@ -41,6 +41,28 @@ export async function call(
   return res;
 }
 
+/** Stands in for the Static Assets binding: serves `files` (path → [type, body]), 404 otherwise. */
+export function fakeAssets(files: Record<string, [string, string]>): Fetcher {
+  return {
+    async fetch(input: RequestInfo | URL) {
+      const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
+      const f = files[path];
+      return f ? new Response(f[1], { headers: { "Content-Type": f[0] } }) : new Response("not found", { status: 404 });
+    },
+    connect() {
+      throw new Error("not used");
+    },
+  } as unknown as Fetcher;
+}
+
+/** The built admin page as the fake binding serves it (web/dist/admin/). */
+export const ADMIN_ASSETS: Partial<Cloudflare.Env> = {
+  ASSETS: fakeAssets({
+    "/admin/": ["text/html", '<!doctype html><script type="module" src="/admin/assets/index-abc.js"></script>'],
+    "/admin/assets/index-abc.js": ["text/javascript", "export {}"],
+  }),
+} as Partial<Cloudflare.Env>;
+
 export function adminCall(path: string, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers);
   headers.set("Authorization", `Bearer ${ADMIN_DEV_TOKEN}`);

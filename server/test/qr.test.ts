@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { QR_SCRIPT } from "../src/qr";
 import { QRCODE_GENERATOR_JS, QRCODE_GENERATOR_VERSION } from "../src/vendor/qrcode-generator";
-import { adminCall, call } from "./helpers";
+import { call } from "./helpers";
 
 async function sha256Hex(s: string): Promise<string> {
   const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
@@ -47,13 +47,5 @@ describe("QR codes of registration links", () => {
     expect(html).toContain('showQr($("qr"), location.origin + "/pair#" + key + "=" + code)');
     expect(html).toContain("QR コードを読み取る");
   });
-
-  it("the admin page draws the link next to the code", async () => {
-    const res = await adminCall("/admin/");
-    const nonce = nonceOf(res, "connect-src 'self'; ");
-    const html = await res.text();
-    expectQrScript(html, nonce);
-    expect(html).toMatch(/<div id="issued" hidden><div class="row"><div id="qr"><\/div>/);
-    expect(html).toContain('showQr($("qr"), link)');
-  });
+  // The admin page draws its codes with the viewer's QR module (web/src/ui/qr.ts).
 });

@@ -439,23 +439,31 @@ describe("storage quota", () => {
     expect(await count("SELECT total_bytes AS n FROM server_usage")).toBe(117);
   });
 
-  it("shows the mode, the quota and the server totals on the admin page", async () => {
-    const res = await call(
-      "/admin/",
-      { headers: { Authorization: `Bearer ${ADMIN_DEV_TOKEN}` } },
-      { ...OPEN, USER_QUOTA_BYTES: "1048576" },
-    );
-    const page = await res.text();
-    expect(page).toContain("登録の方式: 招待なしでも登録可");
-    expect(page).toContain("const QUOTA = 1048576;");
-    expect(page).toContain(`const MAX_TOTAL = ${50 * 1024 ** 3};`);
-    const closed = await (await adminCall("/admin/")).text();
-    expect(closed).toContain("登録の方式: 招待のみ");
-    const broken = await (
-      await call("/admin/", { headers: { Authorization: `Bearer ${ADMIN_DEV_TOKEN}` } }, { USER_MAX_DEVICES: "0" })
-    ).text();
-    expect(broken).toContain("設定が不正なため");
-    expect(broken).toContain("USER_MAX_DEVICES");
+  it("shows the mode, the limits and the server totals in the admin settings", async () => {
+    type S = {
+      admin: { email: string; via: string };
+      registration: { mode: string; valid: boolean };
+      limits: Array<{ name: string; value: number | null; state: string }>;
+      usage: { userCount: number; totalBytes: number };
+      appLinks: { state: string; count: number };
+      devAdmin: boolean;
+    };
+    const settings = async (overrides: Partial<Cloudflare.Env>) =>
+      (await (await call("/admin/settings", { headers: { Authorization: `Bearer ${ADMIN_DEV_TOKEN}` } }, overrides)).json()) as S;
+    const open = await settings({ ...OPEN, USER_QUOTA_BYTES: "1048576" });
+    expect(open.registration).toEqual({ mode: "open", valid: true });
+    expect(open.limits).toContainEqual({ name: "USER_QUOTA_BYTES", value: 1048576, state: "set" });
+    expect(open.limits).toContainEqual({ name: "MAX_TOTAL_BYTES", value: 50 * 1024 ** 3, state: "default" });
+    expect(open.usage).toEqual({ userCount: 0, totalBytes: 0 });
+    expect(open.admin).toEqual({ email: "dev-admin@localhost", via: "dev" });
+    expect(open.devAdmin).toBe(true);
+    expect(open.appLinks).toEqual({ state: "unset", count: 0 });
+    const closed = (await (await adminCall("/admin/settings")).json()) as S;
+    expect(closed.registration).toEqual({ mode: "admin", valid: true });
+    expect((await settings({ REGISTRATION: "Open" })).registration).toEqual({ mode: "admin", valid: false });
+    const broken = await settings({ USER_MAX_DEVICES: "0", ANDROID_CERT_SHA256: "nope" });
+    expect(broken.limits).toContainEqual({ name: "USER_MAX_DEVICES", value: null, state: "invalid" });
+    expect(broken.appLinks).toEqual({ state: "invalid", count: 0 });
   });
 });
 
