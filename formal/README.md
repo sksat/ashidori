@@ -53,6 +53,7 @@ CI では `.github/workflows/formal.yml` が、`formal/`、`docs/sync-protocol.m
 |---|---|---|
 | `crypto/batch.spthy`, `batch_privacy.spthy` | サーバ管理者による位置ログの閲覧、別の端末やスロットへの暗号化したファイルの付け替え、閲覧端末から漏れたバッチ鍵による偽の blob | `payload_secrecy`、`slot_binding`、識別不能性 |
 | `crypto/browser_pairing.spthy` | ブラウザのペアリング（予定、[設計](../docs/design/browser-pairing-v1.md)）でサーバが鍵を差し替え、バッチ鍵を得る、偽の鍵をブラウザに渡す | `batch_key_secrecy`、`grant_agreement` |
+| `crypto/browser_remember.spthy` | ブラウザの記憶（予定、[設計](../docs/design/browser-remember.md)）で、割り符を持つサーバや盗んだディスクが鍵を開く、失効した登録が開ける、承認の宛先や渡す鍵をサーバが替える | `dek_secrecy_server`、`revocation_effective`、`unlock_auth`、`approval_agreement` |
 | `Registration` | 応答を失った端末が再送で別の結果を受け、トークンも端末も失う。期限切れのコードの消費 | `RetriesAgree`、`RecoverUngated`、`CodeIffDevice` |
 | `RegistrationClient` | 保存に失敗した鍵や登録で同期する。取消の失敗で再試行の手段を失う。解除の途中で落ちた後、別の登録が古い鍵を使う | `ReadReturnsPersisted`、`TokenRecoverable`、`NoForeignKey`、`CancelledNoEffect`、`Converges` |
 | `Accounts` | 自己登録の再送が最後の枠や登録の締切で拒否され、作られたアカウントを失う | `RetriesAgree`、`RecoverUngated`、`UsersUnderMax` |
@@ -139,6 +140,32 @@ AAD の端末 ID はサーバが割り当てた値なので、`slot_binding` が
 | `-D=QR -D=NOQRCHECK` の `batch_key_secrecy` | アプリが commit を QR コードと照合しない（`grant_agreement` は成立のまま） | 期待どおり反例あり |
 | `-D=QR -D=APPONLY` の `grant_agreement` | QR コードの経路でブラウザの確認も省く（秘匿は成立のまま） | 期待どおり反例あり |
 | `-D=QR -D=EARLYNB` の `grant_agreement`、`batch_key_secrecy` | commit を残したまま `nB` を早く公開する。commit-then-reveal を残す根拠 | 期待どおり反例あり |
+
+`browser_remember.spthy` は、予定の「このブラウザを記憶」（[`docs/design/browser-remember.md`](../docs/design/browser-remember.md)）のモデルである。
+ほかの暗号モデルと違い、サーバは正直な過程（失効の後に割り符を返さない）とし、悪意あるサーバは割り符をいつでも漏らす規則 `ShareLeak` で表す。
+秘匿の補題（`dek_secrecy`、`dek_secrecy_server`）は `ShareLeak`（割り符とトークン）と `SrvKeyLeak`（TLS の鍵、要求を読む）を常に許すので、悪意あるサーバに対する性質である。失効の補題は正直なサーバに対する性質である。登録の状態は一つの線形の事実で、払い出しと失効がそれを取り合い、失効の後に払い出しがないことを帰納法の補助の補題 `no_release_after_revoke` で示す。
+攻撃者は通信路に加え、ディスクの複製（`DiskLeak`）、パスキーの漏洩（`PasskeyLeak`）、解除中のページの漏洩（`BLeak`）を任意の時点で使える。
+パスキーの PRF は、資格情報ごとの秘密 `cs` を鍵とする公開の関数 `prf(cs, salt)` とし、認証器は正しいページにだけ答えるとする。
+TLS は、サーバの鍵に宛てた要求と、要求ごとの一時鍵に宛てた応答で表す。
+アプリの承認での番号の照合は、`pkE` を結び付けない最も弱い利用者とする（2 桁はサーバが合わせられる）。
+ペアリングは証明済みとして規則一つで表し、タイマー、ロック、延長、ブラウザの消去はモデルにない。
+
+| 補題 | 内容 | 結果 |
+|---|---|---|
+| `executable_*` | PRF の解除、承認の解除、解除の後の失効に到達する | 成立（到達の確認） |
+| `dek_secrecy` | 攻撃者がバッチ鍵を知るのは、その前に同じ鍵のどれかの登録で、解除中のページ、ディスクとパスキーの両方、またはディスクが漏れて偽の要求が承認された場合だけ（割り符、トークン、TLS の鍵は常に漏れてよい） | 成立 |
+| `dek_secrecy_server` | ディスクと解除中のページが漏れなければ、割り符とパスキーを得たサーバもバッチ鍵を得られない | 成立 |
+| `no_release_after_revoke` | 失効の後に割り符の払い出しはない（補助の補題、帰納法） | 成立 |
+| `unlock_auth` | 割り符を返すのは、その challenge へのパスキーの署名がある場合だけで、challenge 一つにつき一回 | 成立 |
+| `revocation_effective` | 失効の後は、ディスクの複製と失効後に得たパスキーで KEK を得られない（承認の経路や別の登録からバッチ鍵を得ることは対象外） | 成立 |
+| `revocation_scope` | 上から「失効の前のパスキーの漏洩」の例外を除く | 期待どおり反例あり（失効の前に割り符を取得できる） |
+| `approval_agreement` | アプリが鍵を封じる宛先は、登録したブラウザの要求の鍵だけ（ディスクか解除中のページが先に漏れた場合を除く） | 成立 |
+| `grant_genuine`, `prf_genuine` | ブラウザが受け入れる鍵は登録したバッチ鍵 | 成立 |
+| `-D=COOKIEONLY` の `unlock_auth`、`revocation_effective` | 記憶トークンだけで割り符を返す（`dek_secrecy` は成立のまま） | 期待どおり反例あり |
+| `-D=NOSHARE` の `revocation_effective` | KEK を PRF の出力だけから作る | 期待どおり反例あり |
+| `-D=NOPRF` の `dek_secrecy` | KEK を割り符だけから作る（`dek_secrecy_server` は成立のまま） | 期待どおり反例あり |
+| `-D=NOSIG`、`-D=NOREGMAC` の `approval_agreement`、`dek_secrecy_server` | アプリが要求の署名、または登録の MAC を確かめない | 期待どおり反例あり |
+| `-D=NOKCV` の `grant_genuine` | ブラウザが鍵の確認値を確かめない | 期待どおり反例あり |
 
 ## 状態モデル（`tla/`）
 
