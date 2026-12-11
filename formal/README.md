@@ -63,6 +63,7 @@ CI では `.github/workflows/formal.yml` が、`formal/`、`docs/sync-protocol.m
 | `StatusRotation` | 保持数を超える偽の行で正しい status が押し出され続ける（F6） | `StatusLive`、`EveryListedTried`、`ReadWithinPasses` |
 | `SharedCheckin` | 古い取消の再送が再共有を消す。遅れた PUT が公開を復活させる | `LatestWins`、`StaleMeansSuperseded` |
 | `FeedResync` | フォロー解除後も表示が残る。新しくフォローした相手の過去分が欠ける | `NoMixedVersions`、`Converges` |
+| `ViewerSlots` | 同じタブの再登録による置き換えで、閲覧端末が上限を超える。別の利用者の閲覧端末や、後継のない閲覧端末が失効する | `Cap`、`ReplacedBySuccessor` |
 | `DetailLog` | 生データのジャーナル、断片、日の世代で、入力を消した後に出力が残っていない。やり直しや遅れたデータで二重に公開する。系列ごとの書き込みや捨てたサンプルの損失が報告されない。読む側が消えたファイルや食い違う一覧を読む | `Durability`、`NoDup`、`LossReported`、`LossOnlyUnsaved`、`ReaderOK`、`JournalsResolved` |
 | `DetailMigrate` | 生データの移行で、rowid の再利用や時刻の範囲で別の行を消す。途中まで取り込まれた旧い形式のテキストを二重に移す | `Durability`、`NoDup` |
 
@@ -213,6 +214,10 @@ AAD の端末 ID はサーバが割り当てた値なので、`slot_binding` が
 | `SharedCheckin_skew` | **既知の制限**：時計のずれた 2 端末 | `StaleMeansLaterOp` が破れる | 1 秒 |
 | `FeedResync` | フィードの差分取得と再同期 | 成立 | 約 5 秒 |
 | `FeedResync_firstpage` | 版を最初のページでだけ確かめるクライアント | `NoMixedVersions` が破れる | 1 秒 |
+| `ViewerSlots` | 上限 3、閲覧端末 2（スロットあり、なし）、試行 4（同じスロットの置き換え 2、別の利用者による置き換え 1、置き換えなし 1）、期限と失効、中断、承認端末の失効 | 成立、置き換えの到達 | 1 秒 |
+| `ViewerSlots_nonatomic` | 置き換えた閲覧端末を後のトランザクションで失効させる | `Cap` が破れる | 1 秒 |
+| `ViewerSlots_otheruser` | 失効の条件に利用者を含めない | `ReplacedBySuccessor` が破れる | 1 秒 |
+| `ViewerSlots_null` | 数える条件を `slot_hash <> replaces_hash` だけにする（スロットのない閲覧端末が数から落ちる） | `Cap` が破れる | 1 秒 |
 | `DetailLog` | 提案。サンプル 3（日 1 が 2、日 2 が 1、系列 2 つ）、ジャーナル 2、日 1 の世代 2、読む側 1、障害 1 回 | 成立、全動作の到達、5 つの場面に到達 | 3 秒 |
 | `DetailLog_2faults` | 同じく障害 2 回 | 成立 | 7 秒 |
 | `DetailLog_big` | サンプル 4、ジャーナル 3、世代 3、障害 1 回 | 成立 | 遅い（206 秒） |
@@ -377,6 +382,16 @@ rev のない DELETE は 400 で拒まれるので、操作には含めない。
 - `NoMixedVersions`：一つの表示に、異なる `followsVersion` のページが混ざらない。
 - `ConvergedWhenStable`、`Converges`：サーバが変わらなければ、表示は見えるべき集合と一致する。
 
+### ViewerSlots
+
+閲覧端末の上限と、同じタブの再登録による置き換え（[設計](../docs/design/browser-pairing-v1.md#同じタブの再登録)、migration 0009）を検査する。
+有効化は一つの D1 トランザクション（閲覧端末の挿入、試行の `active`、置き換える閲覧端末の失効）として表す。
+暗号の性質は `browser_pairing.spthy` が扱い、ここでは正直なサーバでの状態だけを見る。
+
+- `Cap`：どのトランザクションの後も、利用者ごとの有効な閲覧端末は上限以下である。
+- `ReplacedBySuccessor`：置き換えで失効した閲覧端末には、有効になった同じ利用者の後継があり、その試行が失効した閲覧端末のスロットを名指している（履歴の性質であり、後継が後で失効することは妨げない）。失効と後継の作成が同じトランザクションであることは `Activate` の構造で表し（`Atomic`）、分けると `Cap` が破れる（`ViewerSlots_nonatomic`）。今回の試行の端末 ID で失効を条件づけること、取得が返す情報の条件は、サーバの試験（`server/test/viewer-pairings.test.ts`）で確かめる。
+- `ActiveIffViewer`：試行が `active` であることと、その閲覧端末が作られたことは一致する。
+
 ### DetailLog
 
 生データの保存の提案（[設計](../docs/design/detail-log-format.md)、アプリは未実装）のうち、ジャーナル、断片、日の世代、回復、読む側を検査する。
@@ -461,6 +476,7 @@ rev のない DELETE は 400 で拒まれるので、操作には含めない。
 | `StatusDownload`, `StatusRotation`：`Take`, `Trim`, `Fail`, `Succeed`, `RescanPage`, `RunStart` / 一実行の段階 | `StatusSyncState.take`, `trim`, `failed`, `succeeded`, `rescanned`, `rescanIfDue` / `PeerStatus.pull` |
 | `SharedCheckin`：`Deliver`, `AdminRemove` | `checkins.ts` の `upsertCheckin`, `unshareCheckin`, `unshareCheckinById` / `removeCheckin` |
 | `FeedResync`：`Edit`, `Follow`, `Toggle` / `Fetch` | 共有の PUT と DELETE、`acceptFollow`, `deleteFollow`, `setUserStatus` / 仕様の手順（アプリは未実装） |
+| `ViewerSlots`：`Activate`（`Counted`, `Replaced`）/ `End` / `Abort` / `RevokeApprover` | `viewer-pairings.ts` の `activation`（`COUNTED`, `REPLACED`）/ 期限、`POST /v1/devices/:id/revoke`（アプリ、ブラウザ自身の解除と `pagehide`）/ abort / `revokeDevice` と migration 0008 のトリガー |
 
 ## 検査で見つかった問題
 

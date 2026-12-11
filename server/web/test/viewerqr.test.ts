@@ -75,12 +75,17 @@ describe("the QR code's drawing", () => {
   });
 });
 
-describe("the pairing stepper", () => {
-  it("starts with reading the QR code; the rest is as before", () => {
-    expect(STEPS).toEqual(["QR コードの読み取り", "確認コードの照合", "完了"]);
-    expect(stepOf("intro")).toBe(1);
-    expect(stepOf("code")).toBe(1);
-    expect(stepOf("words")).toBe(2);
-    expect(stepOf("done")).toBe(3);
+describe("the pairing steps", () => {
+  it("say what to do in the app; the code is typed at phone width", () => {
+    expect(STEPS.map((s) => s.wide)).toHaveLength(3);
+    expect(STEPS[1].wide).toContain("QR コードを読み取る");
+    expect(STEPS[1].narrow).toContain("コードを入力");
+  });
+
+  it("mark the step the user is at: the app's steps until it claimed, then the words", () => {
+    expect(stepOf({ k: "idle" })).toBe(1);
+    expect(stepOf({ k: "code", code: "ABCD2345", qr: null, claimed: false })).toBe(1);
+    expect(stepOf({ k: "code", code: "ABCD2345", qr: null, claimed: true })).toBe(3);
+    expect(stepOf({ k: "words", words: [], scope: "batch-v1", ttl: 3600, waiting: false, limit: false })).toBe(3);
   });
 });

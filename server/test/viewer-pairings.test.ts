@@ -69,11 +69,11 @@ let ipCounter = 0;
 /** A fresh IP per call, so that the per-IP limits of creation never interfere. */
 const freshIp = () => `198.51.100.${(ipCounter++ % 250) + 1}`;
 
-async function create(T = newToken(), ip = freshIp()): Promise<Browser> {
+async function create(T = newToken(), ip = freshIp(), extra: Record<string, unknown> = {}): Promise<Browser> {
   const pk = rand(32);
   const n = rand(32);
   const commit = b64(await sha(enc.encode("ashidori pair commit v1"), pk, n));
-  const res = await jsonPost(null, "/v1/viewer-pairings", { commit, tokenHash: await tokenHash(T) }, ip);
+  const res = await jsonPost(null, "/v1/viewer-pairings", { commit, tokenHash: await tokenHash(T), ...extra }, ip);
   expect(res.status).toBe(201);
   const body = (await res.json()) as { id: string; code: string; expiresAt: number };
   expect(Object.keys(body).sort()).toEqual(["code", "expiresAt", "id"]);
@@ -93,9 +93,18 @@ const poll = (b: Browser) => authed(b.T, `/v1/viewer-pairings/${b.id}`);
 const appPoll = (app: string, b: Browser) => authed(app, `/v1/viewer-pairings/${b.id}/app`);
 const newGrant = () => b64(rand(113));
 
+/** hex SHA-256("ashidori viewer slot v1" ‖ r). */
+const slotHash = async (r: Uint8Array) =>
+  Array.from(await sha(enc.encode("ashidori viewer slot v1"), r), (x) => x.toString(16).padStart(2, "0")).join("");
+/** The create fields of a tab whose secret is `r`, replacing the registration of `prev`. */
+const slotFields = async (r: Uint8Array, prev?: Uint8Array) => ({
+  slotHash: await slotHash(r),
+  ...(prev ? { replaces: b64(prev) } : {}),
+});
+
 /** An attempt up to `revealed`, claimed by `app`. */
-async function revealed(app: string, ttl = 3600): Promise<Browser> {
-  const b = await create();
+async function revealed(app: string, ttl = 3600, extra: Record<string, unknown> = {}): Promise<Browser> {
+  const b = await create(undefined, undefined, extra);
   expect((await claim(app, b.code)).status).toBe(200);
   expect((await nonce(app, b, undefined, ttl)).status).toBe(200);
   expect((await reveal(b)).status).toBe(200);
@@ -103,8 +112,8 @@ async function revealed(app: string, ttl = 3600): Promise<Browser> {
 }
 
 /** A finished pairing: the browser's token T is now a viewer's. */
-async function viewer(app: string, ttl = 3600): Promise<Browser & { deviceId: string; grant: string }> {
-  const b = await revealed(app, ttl);
+async function viewer(app: string, ttl = 3600, extra: Record<string, unknown> = {}): Promise<Browser & { deviceId: string; grant: string }> {
+  const b = await revealed(app, ttl, extra);
   const grant = newGrant();
   expect(await (await approve(app, b, grant)).json()).toEqual({ state: "revealed" });
   const res = await confirm(b);
@@ -139,11 +148,12 @@ describe("browser pairing: the normal flow", () => {
     const cl = await claim(app.token, typed);
     expect(cl.status).toBe(200);
     expect(await cl.json()).toEqual({ id: b.id, commit: b.commit, expiresAt: b.expiresAt });
-    expect(await (await poll(b)).json()).toEqual({ state: "claimed", expiresAt: b.expiresAt });
+    const NONE = { max: 5, active: 0, replaces: false, nextFreeAt: null, approved: false };
+    expect(await (await poll(b)).json()).toEqual({ state: "claimed", expiresAt: b.expiresAt, viewers: NONE });
 
     const nA = b64(rand(32));
     expect(await (await nonce(app.token, b, nA, 86400)).json()).toEqual({ state: "nonce" });
-    expect(await (await poll(b)).json()).toEqual({ state: "nonce", expiresAt: b.expiresAt, nA, scope: "batch-v1", ttl: 86400 });
+    expect(await (await poll(b)).json()).toEqual({ state: "nonce", expiresAt: b.expiresAt, nA, scope: "batch-v1", ttl: 86400, viewers: NONE });
     expect(await (await appPoll(app.token, b)).json()).toEqual({ state: "nonce", expiresAt: b.expiresAt, confirmed: false });
 
     expect(await (await reveal(b)).json()).toEqual({ state: "revealed" });
@@ -632,6 +642,142 @@ describe("browser pairing: at most 5 active viewers per user", () => {
     const states = await Promise.all(pending.map((b) => state(b.id)));
     expect(states.filter((s) => s === "active")).toHaveLength(2);
     expect(states.filter((s) => s === "revealed")).toHaveLength(2);
+  });
+});
+
+describe("browser pairing: the same tab's registration is replaced (migration 0009)", () => {
+  const revokedAt = async (id: string) =>
+    (await env.DB.prepare("SELECT revoked_at FROM devices WHERE id = ?1").bind(id).first<{ revoked_at: number | null }>())!.revoked_at;
+  const viewersOf = async (b: Browser) => ((await (await poll(b)).json()) as { viewers?: Record<string, unknown> }).viewers;
+
+  it("validates slotHash and replaces, and still accepts a create without them", async () => {
+    const r = rand(32);
+    const post = async (extra: Record<string, unknown>) => {
+      const commit = b64(rand(32));
+      return jsonPost(null, "/v1/viewer-pairings", { commit, tokenHash: await tokenHash(newToken()), ...extra }, freshIp());
+    };
+    expect((await post({})).status).toBe(201);
+    expect((await post(await slotFields(r))).status).toBe(201);
+    expect((await post(await slotFields(r, rand(32)))).status).toBe(201);
+    expect(await (await post({ slotHash: "ab" })).json()).toEqual({ error: "invalid slotHash" });
+    expect(await (await post({ slotHash: 7 })).json()).toEqual({ error: "invalid slotHash" });
+    // replaces needs a slot of its own, other than the one it replaces, and exactly 32 bytes.
+    expect(await (await post({ replaces: b64(r) })).json()).toEqual({ error: "invalid replaces" });
+    expect(await (await post(await slotFields(r, r))).json()).toEqual({ error: "invalid replaces" });
+    expect(await (await post({ ...(await slotFields(r)), replaces: b64(rand(31)) })).json()).toEqual({ error: "invalid replaces" });
+    expect(await (await post({ ...(await slotFields(r)), replaces: nonCanonical(b64(rand(32))) })).json()).toEqual({ error: "invalid replaces" });
+    expect(await (await post({ other: 1 })).json()).toEqual({ error: "unexpected fields" });
+    // Only hashes are stored.
+    const b = await create(undefined, undefined, await slotFields(r, rand(32)));
+    const row = await env.DB.prepare("SELECT slot_hash, replaces_hash FROM viewer_pairings WHERE id = ?1").bind(b.id).first<Record<string, string>>();
+    expect(row!.slot_hash).toBe(await slotHash(r));
+    expect(row!.replaces_hash).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it("re-pairing the tab at the cap replaces its previous viewer in the activation, taking no further slot", async () => {
+    const app = await newUser("tabby");
+    const r1 = rand(32);
+    const old = await viewer(app.token, 3600, await slotFields(r1));
+    expect(await (await poll(old)).json()).toMatchObject({ slotBound: true });
+    for (let i = 0; i < 4; i++) await viewer(app.token);
+    const r2 = rand(32);
+    const b = await create(undefined, undefined, await slotFields(r2, r1));
+    expect(await viewersOf(b)).toBeUndefined();
+    expect((await claim(app.token, b.code)).status).toBe(200);
+    // Known as soon as the app claimed: the previous viewer will be replaced, so a slot is free.
+    expect(await viewersOf(b)).toMatchObject({ max: 5, active: 4, replaces: true, approved: false });
+    expect(await viewersOf(b)).not.toHaveProperty("slots");
+    expect((await nonce(app.token, b)).status).toBe(200);
+    expect((await reveal(b)).status).toBe(200);
+    expect(await (await approve(app.token, b, newGrant())).json()).toEqual({ state: "revealed" });
+    const v = await viewersOf(b);
+    expect(v).toMatchObject({ active: 4, replaces: true, approved: true });
+    expect(v!.slots).toHaveLength(4);
+    expect(await (await confirm(b)).json()).toEqual({ state: "active" });
+    expect(await revokedAt(old.deviceId)).not.toBeNull();
+    expect((await authed(old.T, "/v1/devices")).status).toBe(401);
+    expect(await viewerCount(app.userId)).toBe(5);
+    expect(await (await poll(b)).json()).toMatchObject({ state: "active", slotBound: true });
+    expect(await viewersOf(b)).toBeUndefined();
+  });
+
+  it("at the cap without a replacement: the browser sees it before the approval, and the slots after", async () => {
+    const app = await newUser("capper");
+    for (let i = 0; i < 5; i++) await viewer(app.token);
+    const b = await revealed(app.token, 3600, await slotFields(rand(32), rand(32)));
+    const before = await viewersOf(b);
+    expect(before).toMatchObject({ max: 5, active: 5, replaces: false, approved: false });
+    expect(typeof before!.nextFreeAt).toBe("number");
+    expect(await (await approve(app.token, b, newGrant())).json()).toEqual({ state: "revealed" });
+    const after = await viewersOf(b);
+    expect(after!.slots).toHaveLength(5);
+    expect(after!.nextFreeAt).toBe((after!.slots as number[])[0]);
+    expect((await confirm(b)).status).toBe(409);
+  });
+
+  it("replaces only a viewer of the same user, and only when the attempt activates", async () => {
+    const alice = await newUser("slotalice");
+    const bob = await newUser("slotbob");
+    const r1 = rand(32);
+    const a = await viewer(alice.token, 3600, await slotFields(r1));
+    // Bob's app approves a browser that names Alice's slot: Alice's viewer stays.
+    const b = await viewer(bob.token, 3600, await slotFields(rand(32), r1));
+    expect(await revokedAt(a.deviceId)).toBeNull();
+    expect((await poll(b)).status).toBe(200);
+    // An attempt that names it but is aborted, expires or is refused replaces nothing.
+    const c = await revealed(alice.token, 3600, await slotFields(rand(32), r1));
+    expect(await viewersOf(c)).toMatchObject({ active: 0, replaces: true });
+    await abort(c.T, c);
+    expect(await viewersOf(c)).toBeUndefined();
+    const d = await revealed(alice.token, 3600, await slotFields(rand(32), r1));
+    await approve(alice.token, d, newGrant());
+    await expire(d.id);
+    expect((await confirm(d)).status).toBe(410);
+    expect(await viewersOf(d)).toBeUndefined();
+    expect(await revokedAt(a.deviceId)).toBeNull();
+    expect(await viewerCount(alice.userId)).toBe(1);
+  });
+
+  it("viewers without a slot hash (the Worker of migration 0008) always count", async () => {
+    const app = await newUser("legacyslots");
+    const r1 = rand(32);
+    const vs = [];
+    for (let i = 0; i < 5; i++) vs.push(await viewer(app.token, 3600, await slotFields(i === 0 ? r1 : rand(32))));
+    await env.DB.prepare("UPDATE devices SET slot_hash = NULL WHERE user_id = ?1 AND kind = 'viewer'").bind(app.userId).run();
+    expect(await (await poll(vs[0]!)).json()).toMatchObject({ slotBound: false });
+    const b = await revealed(app.token, 3600, await slotFields(rand(32), r1));
+    expect(await viewersOf(b)).toMatchObject({ active: 5, replaces: false });
+    await approve(app.token, b, newGrant());
+    expect(await (await confirm(b)).json()).toEqual({ error: "too many viewers" });
+    expect(await viewerCount(app.userId)).toBe(5);
+  });
+
+  it("two attempts that replace the same viewer at the cap: one replaces it, the other meets the cap", async () => {
+    const app = await newUser("twins");
+    const r1 = rand(32);
+    await viewer(app.token, 3600, await slotFields(r1));
+    for (let i = 0; i < 4; i++) await viewer(app.token);
+    const pending = [];
+    for (let i = 0; i < 2; i++) {
+      const b = await revealed(app.token, 3600, await slotFields(rand(32), r1));
+      await approve(app.token, b, newGrant());
+      pending.push(b);
+    }
+    const results = await Promise.all(pending.map((b) => confirm(b)));
+    expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
+    expect(await viewerCount(app.userId)).toBe(5);
+  });
+
+  it("tells nothing about the user's viewers once the user is disabled or the approving device revoked", async () => {
+    const app = await newUser("gone");
+    const b = await revealed(app.token);
+    expect(await viewersOf(b)).toBeDefined();
+    expect((await adminCall(`/admin/users/${app.userId}/disable`, { method: "POST" })).status).toBe(200);
+    expect(await viewersOf(b)).toBeUndefined();
+    const app2 = await newUser("gone2");
+    const c = await revealed(app2.token);
+    expect((await postJson(app2.token, `/v1/devices/${app2.deviceId}/revoke`)).status).toBe(200);
+    expect(await viewersOf(c)).toBeUndefined();
   });
 });
 
