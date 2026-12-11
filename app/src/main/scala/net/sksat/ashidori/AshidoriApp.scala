@@ -81,9 +81,12 @@ object AshidoriApp:
     Db(instance)
   /** Every file it writes goes through the guard of the logging reserve (design 6.8), in either process. */
   lazy val archive: ArchiveStore =
-    val a = ArchiveStore(java.io.File(instance.getFilesDir, "archive"), java.time.ZoneId.systemDefault())
+    val a = ArchiveStore(archiveDir, java.time.ZoneId.systemDefault())
     a.guard = Some(Storage.guard)
     a
+
+  /** The archive's root, without opening the store (which creates it). */
+  def archiveDir: java.io.File = java.io.File(instance.getFilesDir, "archive")
 
   /** The version of the database on disk when it is newer than this app's. */
   lazy val newerDatabase: Option[Int] = Db.versionOnDisk(instance).filter(_ > Db.Version)
