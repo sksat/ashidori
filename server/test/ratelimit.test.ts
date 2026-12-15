@@ -219,7 +219,7 @@ describe("edge rate limiters", () => {
     expect((await postJson(a.token, "/v1/pairing")).status).toBe(201);
   });
 
-  it("refuse open self-registration with 503 when its binding is missing, and show it on the admin page", async () => {
+  it("refuse open self-registration with 503 when its binding is missing, and show it in the admin settings", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const res = await selfRegister({ deviceName: "x" }, "192.0.2.1", { ...OPEN, RL_ACCOUNT: undefined });
     expect(res.status).toBe(503);
@@ -236,13 +236,20 @@ describe("edge rate limiters", () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     expect((await selfRegister({ deviceName: "x" }, "192.0.2.1", { ...OPEN, RL_ACCOUNT: broken })).status).toBe(201);
 
-    const page = async (overrides: Partial<Cloudflare.Env>) => {
+    // The admin page's settings (GET /admin/settings) say so.
+    const settings = async (overrides: Partial<Cloudflare.Env>) => {
       const headers = new Headers({ Authorization: `Bearer ${ADMIN_DEV_TOKEN}` });
-      return (await call("/admin/", { headers }, overrides)).text();
+      return (await (await call("/admin/settings", { headers }, overrides)).json()) as {
+        selfRegistrationReady: boolean;
+        rateLimits: Array<{ name: string; bound: boolean }>;
+      };
     };
-    expect(await page({ ...OPEN, RL_ACCOUNT: undefined })).toContain("RL_ACCOUNT");
-    expect(await page({ ...OPEN })).not.toContain("RL_ACCOUNT");
-    expect(await page({ RL_ACCOUNT: undefined })).not.toContain("RL_ACCOUNT");
+    const missing = await settings({ ...OPEN, RL_ACCOUNT: undefined });
+    expect(missing.selfRegistrationReady).toBe(false);
+    expect(missing.rateLimits).toContainEqual({ name: "RL_ACCOUNT", bound: false });
+    const bound = await settings({ ...OPEN });
+    expect(bound.selfRegistrationReady).toBe(true);
+    expect(bound.rateLimits).toContainEqual({ name: "RL_ACCOUNT", bound: true });
   });
 
   it("no rule has a window longer than the lifetime migration 0005 gives old counters", () => {
