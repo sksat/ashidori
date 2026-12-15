@@ -6,11 +6,13 @@ import { RECORDING_MODES } from "../data/records";
 import type { KeyStorage } from "../data/session";
 import type { Ctx } from "./context";
 import { confirmDialog, emoji, h, icon, replace, srOnly, toast } from "./dom";
-import { absTime, relTime, shortTime, STALE_MS, timeEl } from "./format";
+import { relTime, shortTime, STALE_MS, timeEl, whenText } from "./format";
 import { MapPanel } from "./mappanel";
 
 let panel: MapPanel | null = null;
 let refreshing = false;
+
+const narrow = () => matchMedia("(max-width: 959px)").matches;
 
 function recText(s: DeviceStatus | null): HTMLElement {
   if (!s) return h("span", { class: "muted" }, "状態なし");
@@ -59,7 +61,13 @@ export function renderDevices(ctx: Ctx, main: HTMLElement): void {
           "aria-pressed": String(id === st.devSel),
           onclick: () => {
             st.devSel = id;
-            ctx.render();
+            if (narrow()) {
+              // On a phone the details are a view of their own, with Back.
+              st.devOpen = true;
+              history.pushState({ dev: id }, "", "#devices");
+              ctx.render();
+              document.getElementById("dd-h")?.focus();
+            } else ctx.render();
           },
         },
         h("span", { class: "l1" }, h("b", null, store.deviceName(id)), age(s ? s.t : null)),
@@ -103,7 +111,14 @@ export function renderDevices(ctx: Ctx, main: HTMLElement): void {
   const listCard = h(
     "section",
     { class: "card", "aria-labelledby": "dl-h" },
-    h("div", { class: "cardhead" }, h("h2", { id: "dl-h", class: "grow" }, "端末"), refresh),
+    // When this browser last read the states (「更新」 reads them again); each row's age is the device's own.
+    h(
+      "div",
+      { class: "cardhead" },
+      h("h2", { id: "dl-h", class: "grow" }, "端末"),
+      store.fetchedAt ? h("span", { class: "fetched num" }, `${whenText(store.fetchedAt)} 時点`) : null,
+      refresh,
+    ),
     ids.length ? h("ul", { class: "devlist" }, rows) : h("div", { class: "empty" }, icon("phone"), h("b", null, "端末の状態はまだありません")),
   );
 
@@ -142,7 +157,7 @@ export function renderDevices(ctx: Ctx, main: HTMLElement): void {
         h("dd", { class: "anywhere" }, location.host),
         h("dt", null, "登録"),
         h("dd", null, timeEl(sess?.registeredAt ?? null)),
-        sess?.expiresAt ? [h("dt", null, "期限"), h("dd", null, `${absTime(sess.expiresAt)} まで`)] : null,
+        sess?.expiresAt ? [h("dt", null, "期限"), h("dd", null, `${shortTime(sess.expiresAt)} まで`)] : null,
         sess?.source === "pairing" ? [h("dt", null, "鍵の保存"), h("dd", null, "このタブを閉じるまで")] : null,
       ),
     ),
@@ -173,7 +188,28 @@ export function renderDevices(ctx: Ctx, main: HTMLElement): void {
   );
 
   const detail = st.devSel ? deviceDetail(ctx, st.devSel) : null;
-  replace(main, h("h1", { class: "sr-only", id: "h1", tabindex: -1 }, "端末"), h("div", { class: "devgrid" }, h("div", { class: "col" }, listCard, browserCard), detail));
+  if (narrow() && st.devOpen && detail) {
+    const back = h(
+      "button",
+      {
+        class: "btn ghost back",
+        type: "button",
+        onclick: () => {
+          if ((history.state as { dev?: string } | null)?.dev) history.back();
+          else {
+            st.devOpen = false;
+            ctx.render();
+          }
+        },
+      },
+      icon("chevL"),
+      "端末",
+    );
+    replace(main, h("h1", { class: "sr-only", id: "h1", tabindex: -1 }, "端末"), h("div", { class: "devgrid" }, back, detail));
+    return;
+  }
+  st.devOpen = false;
+  replace(main, h("h1", { class: "sr-only", id: "h1", tabindex: -1 }, "端末"), h("div", { class: "devgrid" }, h("div", { class: "col" }, listCard, browserCard), narrow() ? null : detail));
 }
 
 function deviceDetail(ctx: Ctx, id: string): HTMLElement {
@@ -191,7 +227,7 @@ function deviceDetail(ctx: Ctx, id: string): HTMLElement {
   return h(
     "section",
     { class: "devdetail", "aria-labelledby": "dd-h" },
-    h("h2", { id: "dd-h" }, store.deviceName(id)),
+    h("h2", { id: "dd-h", tabindex: -1 }, store.deviceName(id)),
     panel.el,
     h(
       "section",
@@ -224,7 +260,7 @@ function deviceDetail(ctx: Ctx, id: string): HTMLElement {
       "section",
       { class: "card kv" },
       h("h3", null, "端末"),
-      h("dl", null, h("dt", null, "機種"), h("dd", null, model || "—"), h("dt", null, "アプリ"), h("dd", null, app || "—"), h("dt", null, "受信"), h("dd", null, store.fetchedAt ? shortTime(store.fetchedAt) : "—")),
+      h("dl", null, h("dt", null, "機種"), h("dd", null, model || "—"), h("dt", null, "アプリ"), h("dd", null, app || "—")),
     ),
   );
 }

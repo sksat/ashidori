@@ -1,6 +1,8 @@
-// The map component of the mock: the map, a heading, zoom/fit buttons and
-// the map style picker, the legend (bottom left) and the attribution
-// (bottom right).
+// The map component: the map, an overlay at the top left (the device
+// switch), zoom/fit buttons and the map style picker (top right), the
+// legend (bottom left) and the attribution (bottom right). The map fits its
+// content inside what these overlays leave free, and inside what the owner
+// covers (the list sheet on a phone, setInsets).
 //
 // The base map is the choice of map/styles.ts, read before anything is
 // drawn: an online map (OpenFreeMap or GSI) by default, or the offline
@@ -11,14 +13,18 @@
 // 「オフライン地図を再取得（約 64 MB）」: it never falls back to an online map.
 // Until a base map is ready, and without WebGL, the routes are drawn on a
 // plain canvas.
+//
+// In the dark theme, OpenFreeMap's maps use its dark style; the GSI tiles
+// and the offline basemap, which have none, are dimmed under the routes.
+// The base map is swapped when the theme changes.
 
 import { approxMB, basemapOffered, cachedBasemap, downloadBasemap, loadedBasemap, onBasemap } from "../map/basemap";
 import { CanvasMap } from "../map/canvas";
-import { EMPTY, legendModes, type MapContent } from "../map/content";
-import { GlMap } from "../map/gl";
-import { chooseStyle, creditsOf, currentStyle, MAP_STYLES, onStyle, planBase, type MapStyleKey } from "../map/styles";
+import { EMPTY, fitPadding, legendModes, type Insets, type MapContent } from "../map/content";
+import { GlMap, type MapEvents } from "../map/gl";
+import { chooseStyle, creditsOf, currentStyle, darkVariant, MAP_STYLES, onStyle, planBase, type MapStyleKey } from "../map/styles";
 import { modeInfo } from "../data/model";
-import { h, icon, replace } from "./dom";
+import { h, icon, isDarkTheme, onThemeChange, replace } from "./dom";
 
 type Renderer = CanvasMap | GlMap;
 
@@ -27,6 +33,16 @@ const narrow = () => matchMedia("(max-width: 959px)").matches;
 const NOTE = "オンライン地図では、表示範囲を地図の配信元に送信します。";
 const NO_BASEMAP = "サーバにオフライン地図のデータがありません";
 const refetchLabel = () => `オフライン地図を再取得（約 ${approxMB()} MB）`;
+
+/** How dark the layer over a base map without a dark style of its own is. */
+const DIM: Record<MapStyleKey, number> = {
+  "ofm-liberty": 0,
+  "ofm-positron": 0,
+  "gsi-std": 0.55,
+  "gsi-pale": 0.6,
+  "gsi-photo": 0.3,
+  offline: 0.55,
+};
 
 // ---- shared by every map on the page ----
 
@@ -72,11 +88,15 @@ function attributionNodes(key: MapStyleKey): (Node | string)[] {
 
 let ids = 0;
 
+/** The base map shown: a style in a theme, or none. */
+type Shown = { key: MapStyleKey; dark: boolean } | "none";
+
 export class MapPanel {
   readonly el: HTMLElement;
   private readonly view: HTMLElement;
   private stage: HTMLElement;
   private readonly head: HTMLElement;
+  private readonly ctl: HTMLElement;
   private readonly legend: HTMLElement;
   private readonly attrib: HTMLElement;
   private readonly over: HTMLElement;
@@ -85,9 +105,11 @@ export class MapPanel {
   private readonly radios = new Map<MapStyleKey, HTMLInputElement>();
   private readonly offlineNote: HTMLElement;
   private renderer: Renderer | null = null;
-  /** The base map the renderer shows ("none": no base map). */
-  private shown: MapStyleKey | "none" = "none";
+  private shown: Shown = "none";
   private content: MapContent = EMPTY;
+  private hovered: string | null = null;
+  private events: MapEvents | null = null;
+  private insetBottom = 0;
   private destroyed = false;
   private generation = 0;
   private readonly unsubscribe: (() => void)[] = [];
@@ -97,12 +119,12 @@ export class MapPanel {
     this.view = h("div", { class: "mapview", tabindex: 0, role: "group", "aria-roledescription": "地図", "aria-label": label });
     this.stage = h("div", { class: "mapview" });
     this.view.appendChild(this.stage);
-    this.head = h("div", { class: "maphead" });
-    this.legend = h("div");
+    this.head = h("div", { class: "maphead", hidden: true });
+    this.legend = h("div", { class: "legendbox" });
     this.attrib = h("p", { class: "attrib", hidden: true });
     this.over = h("div", { class: "mapover", hidden: true });
     const btn = (label: string, ic: string, f: () => void) => {
-      const b = h("button", { type: "button", "aria-label": label }, icon(ic));
+      const b = h("button", { type: "button", "aria-label": label, "data-tip": label }, icon(ic));
       b.addEventListener("click", f);
       return b;
     };
@@ -111,31 +133,24 @@ export class MapPanel {
     this.pickBtn.setAttribute("aria-controls", id);
     this.offlineNote = h("small");
     this.pick = this.buildPicker(id);
-    this.el = h(
-      "section",
-      { class: "mapbox", "aria-label": "地図" },
-      this.view,
-      this.head,
-      h(
-        "div",
-        { class: "mapctl", role: "group", "aria-label": "地図の操作" },
-        btn("拡大", "plus", () => this.renderer?.zoomBy(1)),
-        btn("縮小", "minus", () => this.renderer?.zoomBy(-1)),
-        btn("全体を表示", "fit", () => this.renderer?.fit()),
-        this.pickBtn,
-      ),
-      this.pick,
-      this.legend,
-      this.attrib,
-      this.over,
+    this.ctl = h(
+      "div",
+      { class: "mapctl", role: "group", "aria-label": "地図の操作" },
+      btn("拡大", "plus", () => this.renderer?.zoomBy(1)),
+      btn("縮小", "minus", () => this.renderer?.zoomBy(-1)),
+      btn("全体を表示", "fit", () => this.renderer?.fit()),
+      this.pickBtn,
     );
+    this.el = h("section", { class: "mapbox", "aria-label": "地図" }, this.view, this.head, this.ctl, this.pick, this.legend, this.attrib, this.over);
     this.renderer = new CanvasMap(this.stage);
+    this.wire(this.renderer);
     this.bindCanvasKeys();
     this.unsubscribe.push(
       onStyle(() => void this.apply()),
       // A download from any map (or another one's button) switches this one too.
       onBasemap(() => void this.apply()),
       onFetching(() => this.renderMissing()),
+      onThemeChange(() => void this.apply()),
     );
     void this.apply();
   }
@@ -211,27 +226,33 @@ export class MapPanel {
     });
   }
 
-  /** Shows the base map of the current choice (see planBase). */
+  private isShown(key: MapStyleKey, dark: boolean): boolean {
+    return this.shown !== "none" && this.shown.key === key && this.shown.dark === dark;
+  }
+
+  /** Shows the base map of the current choice and theme (see planBase). */
   private async apply(): Promise<void> {
     const gen = ++this.generation;
     const key = currentStyle();
+    const dark = isDarkTheme();
     if (!this.pick.hidden) this.syncPicker();
+    const dim = dark && darkVariant(key) === "dimmed" ? DIM[key] : 0;
     if (key !== "offline") {
-      if (this.shown === key) return;
-      const plan = planBase(key, false, false);
+      if (this.isShown(key, dark)) return;
+      const plan = planBase(key, false, false, dark);
       if (plan.kind !== "online") return;
-      await this.swap(gen, (stage) => GlMap.create(stage, { style: plan.style }), key);
+      await this.swap(gen, (stage) => GlMap.create(stage, { style: plan.style }, { dim }), { key, dark });
       return;
     }
     // The offline map: never an online one meanwhile. Until the archive in
     // Cache Storage is verified, the routes are on a plain canvas.
-    if (this.shown !== "none" && this.shown !== "offline") await this.swap(gen, async (stage) => new CanvasMap(stage), "none");
-    if (this.shown === "offline" || this.destroyed || gen !== this.generation) return;
+    if (this.shown !== "none" && this.shown.key !== "offline") await this.swap(gen, async (stage) => new CanvasMap(stage), "none");
+    if (this.isShown("offline", dark) || this.destroyed || gen !== this.generation) return;
     const basemap = loadedBasemap() ?? (await cachedBasemap());
     if (this.destroyed || gen !== this.generation) return;
     const plan = planBase(key, !!basemap, false);
     if (plan.kind === "offline" && basemap) {
-      await this.swap(gen, (stage) => GlMap.create(stage, basemap), "offline");
+      await this.swap(gen, (stage) => GlMap.create(stage, basemap, { dim }), { key: "offline", dark });
       return;
     }
     this.renderMissing();
@@ -256,7 +277,12 @@ export class MapPanel {
     });
   }
 
-  private async swap(gen: number, make: (stage: HTMLElement) => Promise<Renderer>, shows: MapStyleKey | "none"): Promise<void> {
+  private wire(r: Renderer): void {
+    r.setPadding((w, h) => this.padding(w, h));
+    r.setEvents({ hover: (g) => this.events?.hover(g), pick: (g) => this.events?.pick(g) });
+  }
+
+  private async swap(gen: number, make: (stage: HTMLElement) => Promise<Renderer>, shows: Shown): Promise<void> {
     const stage = h("div", { class: "mapview" });
     // Laid out but invisible until ready: MapLibre needs the container's size.
     stage.style.visibility = "hidden";
@@ -267,7 +293,7 @@ export class MapPanel {
     } catch (e) {
       stage.remove();
       console.warn("map renderer unavailable", e);
-      if (gen === this.generation && shows !== "none" && shows !== "offline") await this.fallBack(gen);
+      if (gen === this.generation && shows !== "none" && shows.key !== "offline") await this.fallBack(gen);
       return;
     }
     if (this.destroyed || gen !== this.generation) {
@@ -281,6 +307,7 @@ export class MapPanel {
     stage.style.visibility = "";
     this.renderer = r;
     this.shown = shows;
+    this.wire(r);
     if (r instanceof GlMap) {
       const canvas = stage.querySelector("canvas");
       canvas?.setAttribute("aria-label", this.label);
@@ -288,11 +315,12 @@ export class MapPanel {
       this.view.setAttribute("tabindex", "-1");
     } else this.view.setAttribute("tabindex", "0");
     r.setContent(this.content, true);
+    r.setHover(this.hovered);
     if (shows === "none") {
       replace(this.attrib);
       this.attrib.hidden = true;
     } else {
-      replace(this.attrib, ...attributionNodes(shows));
+      replace(this.attrib, ...attributionNodes(shows.key));
       this.attrib.hidden = false;
     }
   }
@@ -305,7 +333,41 @@ export class MapPanel {
     replace(this.attrib, h("span", { class: "low" }, "地図を読み込めませんでした"));
   }
 
+  /**
+   * What the overlays cover, measured: the top-left overlay, the buttons on
+   * the right, the legend and the attribution at the bottom, and what the
+   * owner covers (setInsets).
+   */
+  private padding(w: number, h: number): Insets {
+    const box = this.el.getBoundingClientRect();
+    const covered: Insets = { top: 0, right: 0, bottom: this.insetBottom, left: 0 };
+    const shown = (el: HTMLElement) => !el.hidden && el.offsetParent !== null && el.offsetHeight > 0;
+    if (shown(this.head)) covered.top = Math.max(covered.top, this.head.getBoundingClientRect().bottom - box.top);
+    if (shown(this.ctl)) covered.right = Math.max(covered.right, box.right - this.ctl.getBoundingClientRect().left);
+    for (const el of [this.legend.firstElementChild as HTMLElement | null, this.attrib])
+      if (el && shown(el)) covered.bottom = Math.max(covered.bottom, box.bottom - el.getBoundingClientRect().top);
+    return fitPadding(w, h, covered, 28);
+  }
+
+  /** What the map's owner covers at the bottom (the list sheet), in px. */
+  setInsets(bottom: number): void {
+    this.insetBottom = Math.max(0, Math.round(bottom));
+    this.el.style.setProperty("--inset-b", `${this.insetBottom}px`);
+  }
+
+  /** The row under the pointer and the row tapped on the map. */
+  setEvents(ev: MapEvents | null): void {
+    this.events = ev;
+  }
+
+  /** Draws the parts of a row (`${date}/${index}`) or a day (`${date}`) wider. */
+  setHover(target: string | null): void {
+    this.hovered = target;
+    this.renderer?.setHover(target);
+  }
+
   setHead(...nodes: (Node | string)[]): void {
+    this.head.hidden = nodes.length === 0;
     replace(this.head, ...nodes);
   }
 
@@ -314,10 +376,21 @@ export class MapPanel {
     replace(this.over, nodes.length ? h("div", null, ...nodes) : null);
   }
 
-  setContent(c: MapContent, fit = true): void {
+  setContent(c: MapContent, fit = true, animate = false): void {
     this.content = c;
-    this.renderer?.setContent(c, fit);
+    if (this.renderer instanceof GlMap) this.renderer.setContent(c, fit, animate);
+    else this.renderer?.setContent(c, fit);
     this.renderLegend();
+  }
+
+  fit(animate = false): void {
+    if (this.renderer instanceof GlMap) this.renderer.fit(animate);
+    else this.renderer?.fit();
+  }
+
+  /** After the map's box changed size. */
+  resize(): void {
+    this.renderer?.resize();
   }
 
   private renderLegend(): void {
@@ -328,7 +401,9 @@ export class MapPanel {
     if (this.content.routes.some((r) => r.gap)) items.push(h("li", null, h("i", { class: "sw gap" }), "記録なし"));
     if (this.content.stays.length) items.push(h("li", null, h("i", { class: "sw dot" }), "滞在"));
     if (this.content.fixes.length) items.push(h("li", null, h("i", { class: "sw dot fix" }), "最終測位"));
-    replace(this.legend, items.length ? h("details", { class: "legend", open: !narrow() }, h("summary", null, "凡例"), h("ul", null, items)) : null);
+    const was = this.legend.querySelector("details");
+    const open = was ? was.open : !narrow();
+    replace(this.legend, items.length ? h("details", { class: "legend", open }, h("summary", null, "凡例"), h("ul", null, items)) : null);
   }
 
   destroy(): void {
