@@ -3,14 +3,16 @@
 
 import "./ui/styles.css";
 import { Api, ApiError, ListingError } from "./data/api";
-import { DEV_PANEL, Sessions, signOut, type ViewerSession } from "./data/session";
+import { browserDeps } from "./data/pairing";
+import { DEV_PANEL, pairingV1, Sessions, signOut, type ViewerSession } from "./data/session";
+import { tabSlot } from "./data/slot";
 import { ViewerStore } from "./data/store";
 import type { Ctx, Section, State } from "./ui/context";
 import { renderDevices } from "./ui/devices";
 import { $, h, icon, installTooltips, replace } from "./ui/dom";
 import { absTime } from "./ui/format";
 import { renderMapScreen } from "./ui/mapscreen";
-import { renderPairing, renderUnregistered } from "./ui/pairing";
+import { renderPairing, renderUnregistered, setPairing } from "./ui/pairing";
 import { disposeTimeline, ensureDays, refreshTimeline, renderTimeline } from "./ui/timeline";
 
 const SECTIONS: [Section, string, string][] = [
@@ -32,6 +34,9 @@ const state: State = {
 };
 /** Why the registration ended (the token got 401), until the user pairs again. */
 let expired: false | "revoked" | "expired" = false;
+/** The tab's slot secret: a re-pairing in this tab replaces its previous registration (data/slot.ts). */
+const slot = tabSlot();
+setPairing(pairingV1({ ...browserDeps(), slot }));
 
 function sectionFromHash(): Section {
   const s = location.hash.replace(/^#\/?/, "");
@@ -71,10 +76,22 @@ const ctx: Ctx = {
     expired = false;
     await start();
   },
+  paired(s, r) {
+    paired = s;
+    if (r) slot.save(r, s.expiresAt);
+    slot.hold(r);
+  },
 };
+
+/** The registration a pairing in this page completed (until the page unloads or it ends). */
+let paired: ViewerSession | null = null;
 
 /** Erases the key and everything decrypted (登録の解除, a revoked token). */
 async function forget(): Promise<void> {
+  // The registration has ended: nothing is left to replace.
+  slot.clear();
+  slot.hold(null);
+  paired = null;
   ctx.store?.close();
   ctx.store = null;
   ctx.session = null;
@@ -243,6 +260,29 @@ function shell(): void {
   addEventListener("offline", () => {
     state.online = false;
     renderBanner();
+  });
+  // A page that is unloaded for good (a reload, a closed tab, another page in
+  // this tab) takes the key with it: a registration from pairing is then of
+  // no use, so the page revokes it to free its viewer slot. keepalive lets
+  // the request outlive the page; it is best effort (a tab the browser or the
+  // system discards gets no pagehide). A page kept in the back/forward cache
+  // (persisted) keeps its key, and its registration.
+  addEventListener("pagehide", (e: PageTransitionEvent) => {
+    if (e.persisted) return;
+    const s = ctx.session?.source === "pairing" ? ctx.session : paired;
+    if (!s?.deviceId || !s.token) return;
+    try {
+      void fetch(`/v1/devices/${encodeURIComponent(s.deviceId)}/revoke`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${s.token}` },
+        keepalive: true,
+        credentials: "omit",
+        cache: "no-store",
+        referrerPolicy: "no-referrer",
+      }).catch(() => {});
+    } catch {
+      // Nothing to do: the registration expires, and the next pairing in this tab replaces it.
+    }
   });
   addEventListener("resize", () => document.documentElement.style.setProperty("--toph", `${$("#top")!.offsetHeight}px`));
 }

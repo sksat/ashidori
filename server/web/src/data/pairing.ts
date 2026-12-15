@@ -23,17 +23,25 @@
 //   timeout, and its failure is ignored. Every request has the attempt's
 //   abort signal and a timeout, so a server that does not answer never holds
 //   anything back.
-// - The viewer cap (409 "too many viewers" on confirm) keeps the attempt:
-//   the UI offers a retry, and an approval the app sends again after a
-//   slot was freed activates it as well.
+// - The viewer cap keeps the attempt: once the user confirmed and the app
+//   approved, the page shows the slots the server reports and sends the
+//   confirmation again by itself as soon as one is free (after 409 "too many
+//   viewers" on confirm, or the app's approval refused after it). An
+//   approval the app sends again after a slot was freed activates it as
+//   well. It never presses 「一致する」 for the user.
+// - The tab's slot secret R (data/slot.ts): the attempt names a new one, and
+//   the previous registration's R if the tab has one, so that the activation
+//   replaces that registration instead of taking another slot.
 //
-// Everything is in memory: nothing goes to localStorage, sessionStorage or
-// IndexedDB, so a reload or a closed tab starts over.
+// The key, the grant and the token stay in memory: none of them goes to
+// localStorage, sessionStorage or IndexedDB, so a reload or a closed tab
+// starts over. Only R is kept for the tab (sessionStorage, data/slot.ts).
 
 import { fromBase64UrlExact, hex, toBase64Url } from "./bytes";
 import { importBatchKey } from "./crypto";
 import { CODE_RE, GRANT_LEN, ID_LEN, KEY_LEN, SCOPE, TTLS, commitOf, newKeyPair, openGrant, sasWords, sha256, transcriptOf } from "./paircrypto";
 import type { ViewerSession } from "./session";
+import { noSlot, slotHashOf, type SlotKeeper } from "./slot";
 
 export const POLL_MS = 2000;
 export const ATTEMPT_MS = 10 * 60 * 1000;
@@ -53,6 +61,39 @@ export type EndReason =
   /** Replaced or closed by this page. */
   | "cancelled";
 
+/**
+ * The user's viewer slots as the server reports them once an app claimed
+ * the attempt: `active` of `max` count (the registration this attempt
+ * replaces does not), `nextFreeAt` is the earliest expiry among them, and
+ * `slots` (each expiry) once the app approved.
+ */
+export interface ViewerSlots {
+  max: number;
+  active: number;
+  replaces: boolean;
+  nextFreeAt: number | null;
+  approved: boolean;
+  slots: number[] | null;
+}
+
+/** The `viewers` field of a poll, or null if absent or malformed. */
+export function parseViewerSlots(v: unknown): ViewerSlots | null {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return null;
+  const o = v as Record<string, unknown>;
+  const int = (x: unknown): x is number => typeof x === "number" && Number.isSafeInteger(x) && x >= 0;
+  if (!int(o.max) || !int(o.active) || typeof o.replaces !== "boolean" || typeof o.approved !== "boolean") return null;
+  if (o.nextFreeAt !== null && !int(o.nextFreeAt)) return null;
+  let slots: number[] | null = null;
+  if (o.slots !== undefined) {
+    if (!Array.isArray(o.slots) || o.slots.length > 64 || !o.slots.every(int)) return null;
+    slots = o.slots as number[];
+  }
+  return { max: o.max, active: o.active, replaces: o.replaces, nextFreeAt: o.nextFreeAt as number | null, approved: o.approved, slots };
+}
+
+/** Whether the slots leave no room for this registration. */
+export const atCap = (v: ViewerSlots | null): boolean => !!v && v.active >= v.max;
+
 export type PairingEvent =
   /** The attempt was created: its code, and its id and commit c for the QR code. */
   | { kind: "code"; code: string; id: string; commit: Uint8Array }
@@ -67,7 +108,10 @@ export type PairingEvent =
    * also activates it.
    */
   | { kind: "limit" }
-  | { kind: "done"; session: ViewerSession }
+  /** The user's viewer slots, each time they change. */
+  | { kind: "viewers"; viewers: ViewerSlots }
+  /** `slot`: the R that the next pairing in this tab names to replace this registration, if the server bound it. */
+  | { kind: "done"; session: ViewerSession; slot: Uint8Array | null }
   | { kind: "ended"; reason: EndReason };
 
 export interface PairingDeps {
@@ -84,6 +128,8 @@ export interface PairingDeps {
   importKey(raw: Uint8Array): Promise<CryptoKey>;
   /** Timeout of each request (default REQUEST_TIMEOUT_MS). */
   timeoutMs?: number;
+  /** The tab's slot secret (default: none, every pairing takes a slot of its own). */
+  slot?: SlotKeeper;
 }
 
 /**
@@ -169,7 +215,14 @@ export class PairingAttempt {
   private deadline = Infinity;
   private pinned: Pinned | null = null;
   private th: Uint8Array | null = null;
-  private grant: { bytes: Uint8Array; deviceId: string; expiresAt: number | null } | null = null;
+  private grant: { bytes: Uint8Array; deviceId: string; expiresAt: number | null; slotBound: boolean } | null = null;
+  /** This attempt's slot secret R, unless the server took the create without it. */
+  private slot: Uint8Array | null = null;
+  /** The slots of the last poll that reported them. */
+  private viewers: ViewerSlots | null = null;
+  private viewersKey = "";
+  /** The state of the last poll. */
+  private polled = "";
   private confirmed = false;
   private confirmSent = false;
   /** The confirmation met the viewer cap; set again by retry(). */
@@ -262,13 +315,30 @@ export class PairingAttempt {
     this.pkB = pkB;
     this.nB = this.deps.random(KEY_LEN);
     this.c = await commitOf(this.pkB, this.nB);
-    // A token already in use (409) is replaced once by a new one.
-    for (let tries = 0; ; tries++) {
+    // The tab's slot: a new R, and the previous registration's to replace.
+    const prev = await (this.deps.slot ?? noSlot).previous();
+    this.check();
+    let slot: Record<string, string> | null = null;
+    if (this.deps.slot) {
+      this.slot = this.deps.random(32);
+      slot = { slotHash: await slotHashOf(this.slot) };
+      if (prev) slot.replaces = toBase64Url(prev);
+    }
+    // A token already in use (409) is replaced once by a new one. A server
+    // without the slot fields (a Worker rolled back before migration 0009's
+    // code) refuses them once; the attempt then goes on without them.
+    let tokenTries = 0;
+    for (;;) {
       this.token = toBase64Url(this.deps.random(32));
       const tokenHash = hex(await sha256(new TextEncoder().encode(this.token)));
-      const r = await this.send("POST", "/v1/viewer-pairings", { commit: toBase64Url(this.c), tokenHash }, false);
+      const r = await this.send("POST", "/v1/viewer-pairings", { commit: toBase64Url(this.c), tokenHash, ...slot }, false);
       this.check();
-      if (r.status === 409 && r.body.error === "token already in use" && tries === 0) continue;
+      if (r.status === 409 && r.body.error === "token already in use" && tokenTries++ === 0) continue;
+      if (r.status === 400 && r.body.error === "unexpected fields" && slot) {
+        slot = null;
+        this.slot = null;
+        continue;
+      }
       if (r.status !== 201) throw new End("failed");
       const idBytes = fromBase64UrlExact(r.body.id, ID_LEN);
       const code = r.body.code;
@@ -323,7 +393,28 @@ export class PairingAttempt {
       }
       await this.poll();
       if (this.confirmed && this.grant) return this.receive();
+      this.watchCap();
       await this.pause();
+    }
+  }
+
+  /**
+   * After the user confirmed and the app approved, while not active: the cap
+   * as the polls report it. At the cap, the page shows it (also when the
+   * app's approval was the one refused); once a slot is free, it sends the
+   * confirmation again, which activates (both sides have acted).
+   */
+  private watchCap(): void {
+    if (!this.confirmed || this.polled !== "revealed" || !this.viewers?.approved) return;
+    if (atCap(this.viewers)) {
+      if (this.confirmSent && !this.limited) {
+        this.limited = true;
+        this.emit({ kind: "limit" });
+      }
+    } else if (this.limited || this.confirmSent) {
+      this.limited = false;
+      this.confirmSent = false;
+      this.emit({ kind: "waiting" });
     }
   }
 
@@ -346,7 +437,7 @@ export class PairingAttempt {
       };
       this.closed = true;
       this.drop();
-      this.emit({ kind: "done", session }, true);
+      this.emit({ kind: "done", session, slot: g.slotBound ? this.slot : null }, true);
     } catch (e) {
       if (e instanceof End) throw e;
       // The key is not used: this browser's registration is ended, once the
@@ -378,6 +469,16 @@ export class PairingAttempt {
     const state = b.state;
     if (state === "aborted") throw new End("aborted");
     if (typeof state !== "string" || !["open", "claimed", "nonce", "revealed", "active"].includes(state)) throw new End("failed");
+    this.polled = state;
+    const v = parseViewerSlots(b.viewers);
+    if (v) {
+      const key = JSON.stringify(v);
+      if (key !== this.viewersKey) {
+        this.viewersKey = key;
+        this.viewers = v;
+        this.emit({ kind: "viewers", viewers: v });
+      }
+    }
     if (state !== "open" && !this.claimedSeen) {
       this.claimedSeen = true;
       if (!this.pinned) this.emit({ kind: "claimed" });
@@ -397,7 +498,7 @@ export class PairingAttempt {
       }
       if (bytes && typeof deviceId === "string" && DEVICE_ID_RE.test(deviceId)) {
         const expiresAt = typeof exp === "number" && Number.isFinite(exp) ? exp : null;
-        if (!this.grant) this.grant = { bytes, deviceId, expiresAt };
+        if (!this.grant) this.grant = { bytes, deviceId, expiresAt, slotBound: b.slotBound === true };
         else if (this.grant.deviceId !== deviceId || hex(this.grant.bytes) !== hex(bytes)) throw new End("failed");
       }
     }

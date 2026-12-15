@@ -282,6 +282,10 @@ SharedCheckin_old SharedCheckin inv:LatestWins
 SharedCheckin_skew SharedCheckin inv:StaleMeansLaterOp
 FeedResync FeedResync pass
 FeedResync_firstpage FeedResync inv:NoMixedVersions
+ViewerSlots ViewerSlots pass cover:Activate,End,Abort,RevokeApprover reach:Unreached_Replaced
+ViewerSlots_nonatomic ViewerSlots inv:Cap
+ViewerSlots_otheruser ViewerSlots inv:ReplacedBySuccessor
+ViewerSlots_null ViewerSlots inv:Cap
 StatusDownload StatusDownload pass
 StatusDownload_hostile StatusDownload pass
 StatusDownload_fixed StatusDownload pass
