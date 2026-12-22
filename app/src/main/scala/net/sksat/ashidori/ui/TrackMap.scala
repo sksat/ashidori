@@ -505,7 +505,8 @@ final class TrackMap(act: MainActivity, surface: String, controlsOnTop: Boolean 
             awaitingStyle = permit.nonEmpty
             MapStyle.blankBuilder(act)
       case Outcome.NoBasemap => MapStyle.blankBuilder(act)
-    m.setStyle(builder, (style: Style) => {
+    // Not for a map view dropped meanwhile (its screen left while the style loaded).
+    m.setStyle(builder, (style: Style) => if mlMap.contains(m) then {
       for id <- Seq("track", "highlight", "visits", "checkins", "live", "stay-area") do style.addSource(GeoJsonSource(id))
       // A stay's area ([[markStay]]): its radius in metres, as the accuracy circle.
       style.addLayer(
