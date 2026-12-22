@@ -23,6 +23,10 @@ export default defineConfig(async () => {
       // The viewer (web/) has its own tests, run with its own config.
       include: ["test/**/*.test.ts"],
       setupFiles: ["./test/setup.ts"],
+      // On CI any test may stall for a few seconds, whatever it does (1 to 4 s
+      // over its usual time, seen in unrelated files of one run); the default
+      // of 5 s then fails one at random. A test that hangs still fails.
+      testTimeout: 30_000,
     },
   };
 });
