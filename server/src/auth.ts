@@ -1,5 +1,6 @@
 import type { MiddlewareHandler } from "hono";
 import { verifyAccessJwt } from "./access";
+import { errorResponse } from "./errorpage";
 import type { AppEnv, DeviceRow, UserStatus } from "./env";
 import { parseAdminEmails } from "./users";
 import { D1_NOW_MS, DEVICE_TOKEN_RE, floorHour, jsonError, sha256Hex, timingSafeEqualStr } from "./util";
@@ -159,10 +160,10 @@ export const adminAuth: MiddlewareHandler<AppEnv> = async (c, next) => {
       // shown to an authenticated operator, which makes misconfiguration
       // (wrong AUD or team domain) diagnosable.
       console.warn("admin: Access JWT rejected", r.reason);
-      return jsonError(c, 403, `forbidden: ${r.reason}`);
+      return errorResponse(c, 403, `forbidden: ${r.reason}`);
     }
     const email = r.email?.trim().toLowerCase();
-    if (!email || !parseAdminEmails(c.env.ADMIN_EMAILS).has(email)) return jsonError(c, 403, "not an admin");
+    if (!email || !parseAdminEmails(c.env.ADMIN_EMAILS).has(email)) return errorResponse(c, 403, "not an admin");
     c.set("adminEmail", email);
     return next();
   }
@@ -175,5 +176,5 @@ export const adminAuth: MiddlewareHandler<AppEnv> = async (c, next) => {
       return next();
     }
   }
-  return jsonError(c, 401, "unauthorized");
+  return errorResponse(c, 401, "unauthorized");
 };

@@ -3,6 +3,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   acceptInvite,
   accessCall,
+  ADMIN_ASSETS,
   ADMIN_DEV_TOKEN,
   adminCall,
   call,
@@ -132,7 +133,7 @@ describe("admin auth", () => {
   it("allows cross-site GETs (the redirect back from the Access login) but not cross-site POSTs", async () => {
     await mockAccessCerts();
     const jwt = await makeAccessJwt();
-    const page = await accessCall(jwt, "/admin/", { headers: { "Sec-Fetch-Site": "cross-site" } });
+    const page = await accessCall(jwt, "/admin/", { headers: { "Sec-Fetch-Site": "cross-site" } }, ADMIN_ASSETS);
     expect(page.status).toBe(200);
     const list = await accessCall(jwt, "/admin/devices", {
       headers: { "Sec-Fetch-Site": "cross-site", Origin: "https://evil.example" },
@@ -284,13 +285,6 @@ describe("admin API: devices", () => {
     expect(rev.status).toBe(200);
     expect((await call("/v1/devices", { headers: { Authorization: `Bearer ${b.token}` } })).status).toBe(401);
     expect((await adminCall(`/admin/devices/unknown/revoke`, { method: "POST" })).status).toBe(404);
-  });
-
-  it("serves the admin page with a nonce CSP", async () => {
-    const res = await adminCall("/admin/");
-    expect(res.status).toBe(200);
-    expect(res.headers.get("Content-Type")).toMatch(/text\/html/);
-    expect(res.headers.get("Content-Security-Policy")).toMatch(/script-src 'nonce-/);
   });
 
   it("rate limits pairing code creation", async () => {

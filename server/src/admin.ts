@@ -1,15 +1,16 @@
 import { Hono } from "hono";
-import { INVITED_PREFIX, registrationMode, SELF_REGISTERED, serverUsage } from "./accounts";
+import { registrationMode, serverUsage } from "./accounts";
+import { normalizeTeamDomain } from "./access";
 import { adminAuth } from "./auth";
 import { listRecentCheckins, removeCheckin } from "./checkins";
-import { parseLimits } from "./config";
+import { LIMIT_VARS, type LimitVar, parseCertFingerprints, parsePositiveInt } from "./config";
 import { createPairingCode, listAllDevices, revokeDevice } from "./devices";
 import type { AppEnv } from "./env";
-import { createInvite, INVITE_DEFAULT_DAYS, listInvites, parseInviteDays, revokeInvite } from "./invites";
-import { QR_SCRIPT } from "./qr";
+import { createInvite, listInvites, parseInviteDays, revokeInvite } from "./invites";
 import { clientKey, edgeAllowed, hitRateLimit, RULES, selfRegistrationEdgeReady } from "./ratelimit";
 import { getUser, listUsers, parseUsernamePatch, setUserStatus, setUsername, UsernameTaken } from "./users";
-import { base64UrlEncode, jsonError, randomBytes, readJson, TooLarge } from "./util";
+import { jsonError, readJson, TooLarge } from "./util";
+import { type AssetsEnv, serve } from "./viewer";
 
 // Operator API. Every route requires an admin (see adminAuth), which also
 // rejects cross-origin requests. POST bodies, where present, must be JSON,
@@ -121,187 +122,75 @@ admin.post("/checkins/:id/delete", async (c) => {
   return c.json({ deleted: true });
 });
 
-// Minimal admin page (behind Access): invites, users, devices and the
-// moderation of shared check-ins. Copy follows docs/web-ui.md (文言).
-admin.get("/", async (c) => {
-  const nonce = base64UrlEncode(randomBytes(16));
-  // All server-generated (fixed strings and numbers), safe to embed.
-  const modeText =
-    registrationMode(c.env) === "open"
-      ? "登録の方式: 招待なしでも登録可"
-      : "登録の方式: 招待のみ";
-  const parsed = parseLimits(c.env);
-  const limits = parsed.ok ? parsed.limits : null;
-  const quota = limits ? limits.userQuotaBytes : null;
-  const usage = await serverUsage(c.env.DB);
-  const misconfig: string[] = [];
-  if (!parsed.ok) {
-    misconfig.push(`設定が不正なため、利用者・端末・データの新規作成を停止しています: ${parsed.invalid.join(", ")}`);
-  }
-  if (registrationMode(c.env) === "open" && !selfRegistrationEdgeReady(c.env)) {
-    misconfig.push("レート制限の binding RL_ACCOUNT がないため、招待なしの登録を停止しています。");
-  }
-  const limitsText = misconfig.map((m) => `<p class="misconfig">${m}</p>`).join("");
-  c.header(
-    "Content-Security-Policy",
-    `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`,
-  );
-  return c.html(`<!doctype html>
-<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ashidori 管理</title>
-<style nonce="${nonce}">
-body{font-family:system-ui,sans-serif;max-width:52rem;margin:2rem auto;padding:0 1rem}
-#code{font:700 1.6rem ui-monospace,monospace;letter-spacing:.1em;margin:.2rem 0;word-break:break-all}
-#issued[hidden]{display:none}#issued{border:1px solid #ccc;padding:.5rem 1rem;margin:1rem 0}#link{word-break:break-all}
-#issued .row{display:flex;flex-wrap:wrap;gap:1rem;align-items:center}#issued .row>div{flex:1 1 16rem}
-#qr svg{display:block;width:12rem;height:12rem}
-table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #ccc;padding:.3rem;text-align:left}
-td button{margin-right:.3rem}#err,.misconfig,.todo{color:#b00}.note{color:#555;font-size:.9rem}
-</style></head><body>
-<h1>ashidori 管理</h1>
-<p id="err"></p>
-${limitsText}
-<section><h2>招待</h2>
-<p>${modeText}</p>
-<p><label>有効期限 <select id="ttl"><option value="1">1 日</option><option value="${INVITE_DEFAULT_DAYS}" selected>${INVITE_DEFAULT_DAYS} 日</option><option value="30">30 日</option></select></label> <button id="invite">招待を作成</button></p>
-<p class="note">招待は 1 回限りの登録リンクです。</p>
-<div id="issued" hidden><div class="row"><div id="qr"></div><div><p id="for"></p><p id="code"></p><p id="exp"></p>
-<p>登録リンク: <code id="link"></code> <button id="copy">コピー</button></p></div></div>
-<p id="howto" class="note"></p></div>
-<table><thead><tr><th>作成</th><th>有効期限</th><th>状態</th><th></th></tr></thead><tbody id="invites"></tbody></table></section>
-<section><h2>利用者</h2>
-<p id="todo" class="todo"></p>
-<p>利用者 ${usage.userCount}${limits ? `（招待なしの登録の上限 ${limits.maxUsers}）` : ""}、保存量 <span id="total"></span>、容量の上限は利用者ごとに <span id="quota"></span></p>
-<table><thead><tr><th>ユーザ名</th><th>登録</th><th>状態</th><th>端末</th><th>使用量</th><th>最終アクセス</th><th></th></tr></thead><tbody id="users"></tbody></table></section>
-<section><h2>端末</h2>
-<p class="note">利用者が「なし」の端末は、利用者の導入前に登録されたものです。</p>
-<table><thead><tr><th>名前</th><th>利用者</th><th>登録</th><th>最終アクセス</th><th></th></tr></thead><tbody id="devices"></tbody></table></section>
-<section><h2>共有チェックイン</h2>
-<p class="note">利用者がフォロワーに共有したチェックインです（新しい順、最大 200 件）。</p>
-<table><thead><tr><th>日時</th><th>利用者</th><th>場所</th><th>カテゴリ</th><th>コメント</th><th></th></tr></thead><tbody id="checkins"></tbody></table></section>
-<script nonce="${nonce}">${QR_SCRIPT}</script>
-<script nonce="${nonce}">
-const fmt = (t) => t == null ? "-" : new Date(t).toLocaleString();
-const $ = (id) => document.getElementById(id);
-const QUOTA = ${quota};
-const TOTAL = ${usage.totalBytes};
-const MAX_TOTAL = ${limits ? limits.maxTotalBytes : null};
-const SELF = ${JSON.stringify(SELF_REGISTERED)};
-const INVITED = ${JSON.stringify(INVITED_PREFIX)};
-function fmtBytes(n) {
-  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
-  let i = 0;
-  while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
-  return (i === 0 ? String(n) : n.toFixed(1)) + " " + units[i];
-}
-$("quota").textContent = QUOTA === null ? "（設定が不正）" : fmtBytes(QUOTA);
-$("total").textContent = fmtBytes(TOTAL) + (MAX_TOTAL === null ? "" : " / " + fmtBytes(MAX_TOTAL));
-async function api(path, body, method = "POST") {
-  const init = { method };
-  if (body !== undefined) { init.headers = { "Content-Type": "application/json" }; init.body = JSON.stringify(body); }
-  const res = await fetch(path, init);
-  const json = await res.json();
-  $("err").textContent = res.ok ? "" : "エラー: " + json.error;
-  return res.ok ? json : null;
-}
-function row(tbody, values, buttons) {
-  const tr = document.createElement("tr");
-  for (const v of values) { const td = document.createElement("td"); td.textContent = v; tr.appendChild(td); }
-  const td = document.createElement("td");
-  for (const [label, onclick] of buttons) {
-    const b = document.createElement("button"); b.textContent = label; b.onclick = onclick; td.appendChild(b);
-  }
-  tr.appendChild(td); tbody.appendChild(tr);
-}
-// A user as the page names them: the username, or for a legacy user without one, what identifies them.
-function who(u) {
-  if (u.username) return u.username;
-  const hint = [u.legacyName, u.email].filter((x) => x).join("、");
-  return "未設定" + (hint ? "（" + hint + "）" : "");
-}
-async function setName(u) {
-  const v = prompt((u.username ?? who(u)) + " のユーザ名（英小文字・数字・_ の 3〜20 文字）", u.username ?? "");
-  if (v !== null && await api("/admin/users/" + encodeURIComponent(u.id), { username: v.trim() }, "PATCH")) load();
-}
-const INVITE_STATUS = { pending: "未使用", used: "使用済み", expired: "期限切れ", revoked: "取り消し済み" };
-async function load() {
-  const [invites, users, devices, checkins] = await Promise.all([
-    fetch("/admin/invites").then((r) => r.json()),
-    fetch("/admin/users").then((r) => r.json()),
-    fetch("/admin/devices").then((r) => r.json()),
-    fetch("/admin/checkins").then((r) => r.json()),
-  ]);
-  const it = $("invites"); it.textContent = "";
-  for (const i of invites) {
-    const status = INVITE_STATUS[i.status] + (i.user ? "（" + (i.user.username ?? "ユーザ名未設定") + "）" : "");
-    const buttons = i.status === "pending" ? [["取り消す", async () => {
-      if (confirm("この招待を取り消しますか。登録リンクは使えなくなります。") && await api("/admin/invites/" + encodeURIComponent(i.id) + "/revoke")) load();
-    }]] : [];
-    row(it, [fmt(i.createdAt), fmt(i.expiresAt), status], buttons);
-  }
-  const missing = users.filter((u) => !u.username).length;
-  $("todo").textContent = missing === 0 ? "" : "ユーザ名が未設定の利用者が " + missing + " 人います。「ユーザ名を設定」で設定してください。";
-  const ut = $("users"); ut.textContent = "";
-  for (const u of users) {
-    const active = u.status === "active";
-    const buttons = active
-      ? [["ペアリングコード発行", () => issuePairing(u)],
-         [u.username ? "ユーザ名を変更" : "ユーザ名を設定", () => setName(u)],
-         ["停止", async () => { if (confirm(who(u) + " を停止しますか。この利用者の端末は同期できなくなります。") && await api("/admin/users/" + encodeURIComponent(u.id) + "/disable")) load(); }]]
-      : [["再開", async () => { if (await api("/admin/users/" + encodeURIComponent(u.id) + "/enable")) load(); }]];
-    const how = u.createdBy === SELF ? "招待なし" : u.createdBy.startsWith(INVITED) ? "招待" : "管理者";
-    const used = fmtBytes(u.storageBytes) + (QUOTA === null ? "" : " (" + Math.floor((u.storageBytes / QUOTA) * 100) + "%)");
-    row(ut, [who(u), how, active ? "有効" : "停止中", String(u.deviceCount), used, fmt(u.lastSeenAt)], buttons);
-  }
-  const dt = $("devices"); dt.textContent = "";
-  for (const d of devices) {
-    const buttons = d.revoked ? [] : [["登録を取り消す", async () => {
-      if (confirm(d.name + " の登録を取り消しますか。") && await api("/admin/devices/" + encodeURIComponent(d.id) + "/revoke")) load();
-    }]];
-    const owner = d.userId === null ? "なし" : (d.username ?? "ユーザ名未設定");
-    const label = d.kind === "viewer" ? "ブラウザ (期限 " + fmt(d.expiresAt) + ")" : d.name;
-    row(dt, [label + (d.revoked ? "（登録取り消し済み）" : ""), owner, fmt(d.createdAt), fmt(d.lastSeenAt)], buttons);
-  }
-  const ct = $("checkins"); ct.textContent = "";
-  for (const p of checkins) {
-    const where = p.venue + (p.place ? " (" + p.place + ")" : "");
-    row(ct, [fmt(p.t), (p.user.username ?? "ユーザ名未設定") + (p.userStatus === "active" ? "" : " (停止中)"), where, p.category ?? "-", p.comment ?? "-"], [["削除", async () => {
-      if (confirm(where + " を削除しますか。フォロワーの一覧から消えます。") && await api("/admin/checkins/" + encodeURIComponent(p.id) + "/delete")) load();
-    }]]);
-  }
-}
-// The issued code, its link (code in the fragment, never sent to the server) and the link's QR code.
-function show(title, code, expiresAt, link, howto) {
-  $("issued").hidden = false;
-  $("for").textContent = title;
-  $("code").textContent = code.match(/.{4}/g).join("-");
-  $("exp").textContent = "有効期限: " + fmt(expiresAt) + "（1 回のみ使用可）";
-  $("link").textContent = link;
-  $("howto").textContent = howto;
-  showQr($("qr"), link);
-}
-$("invite").onclick = async () => {
-  const body = await api("/admin/invites", { ttlDays: Number($("ttl").value) });
-  if (!body) return;
-  show("招待", body.code, body.expiresAt, location.origin + "/pair#i=" + body.code,
-    "招待する人にこのリンクまたは QR コードを渡します。");
-  load();
-};
-async function issuePairing(u) {
-  const body = await api("/admin/users/" + encodeURIComponent(u.id) + "/pairing");
-  if (!body) return;
-  show(who(u) + " のペアリングコード", body.code, body.expiresAt, location.origin + "/pair#c=" + body.code,
-    "この利用者の端末を追加します。登録後、その端末に復旧コードの入力が必要です。");
-}
-$("copy").onclick = async () => {
-  try {
-    await navigator.clipboard.writeText($("link").textContent);
-    $("copy").textContent = "コピーしました";
-  } catch {
-    $("copy").textContent = "コピーできませんでした";
-  }
-  setTimeout(() => { $("copy").textContent = "コピー"; }, 2000);
-};
-load();
-</script></body></html>`);
+// ---- Server settings (read-only) ----
+
+const RATE_LIMIT_BINDINGS = ["RL_REGISTER", "RL_ACCOUNT", "RL_PAIRING", "RL_LOOKUP"] as const;
+
+/**
+ * What the admin page's サーバの設定 shows: the state of each variable, so
+ * that a misconfiguration is visible, and who is signed in. Never a secret
+ * (ADMIN_DEV_TOKEN) or the Access application's settings themselves.
+ */
+admin.get("/settings", async (c) => {
+  const env = c.env;
+  const reg = env.REGISTRATION ?? "";
+  const limits = (Object.keys(LIMIT_VARS) as LimitVar[]).map((name) => {
+    const n = parsePositiveInt(env[name]);
+    return {
+      name,
+      value: n === null ? null : (n ?? LIMIT_VARS[name].default),
+      state: n === null ? "invalid" : n === undefined ? "default" : "set",
+    };
+  });
+  const fingerprints = parseCertFingerprints(env.ANDROID_CERT_SHA256);
+  return c.json({
+    admin: {
+      email: c.get("adminEmail"),
+      // adminAuth accepted a verified Access JWT, or else the dev token.
+      via: c.req.header("Cf-Access-Jwt-Assertion") ? "access" : "dev",
+    },
+    registration: { mode: registrationMode(env), valid: reg === "" || reg === "admin" || reg === "open" },
+    limits,
+    rateLimits: RATE_LIMIT_BINDINGS.map((name) => ({ name, bound: env[name] !== undefined })),
+    selfRegistrationReady: selfRegistrationEdgeReady(env),
+    appLinks:
+      fingerprints === null
+        ? { state: "invalid", count: 0 }
+        : { state: fingerprints.length > 0 ? "set" : "unset", count: fingerprints.length },
+    access: { configured: normalizeTeamDomain(env.CF_ACCESS_TEAM_DOMAIN ?? "") !== "" && (env.CF_ACCESS_AUD ?? "") !== "" },
+    devAdmin: env.ALLOW_DEV_ADMIN === "true",
+    usage: await serverUsage(env.DB),
+  });
 });
+
+// ---- The admin page ----
+// Built with the viewer (web/admin/, `pnpm --dir web build`) into
+// web/dist/admin/ and served only here, behind adminAuth. Its scripts are
+// under /admin/assets/, which the viewer's CSP does not allow (viewer.ts), so
+// the viewer page still runs only the viewer's own files.
+
+/** The admin page's CSP: scripts only from /admin/assets/, requests only to this origin. */
+export function adminCsp(origin: string): string {
+  return [
+    "default-src 'none'",
+    `script-src ${origin}/admin/assets/`,
+    "style-src 'self'",
+    "connect-src 'self'",
+    "img-src 'self'",
+    "frame-ancestors 'none'",
+    "base-uri 'none'",
+    "form-action 'none'",
+  ].join("; ");
+}
+
+admin.get("/", (c) => serve(c.req.raw, c.env as AssetsEnv, "/admin/", "no-cache", adminCsp(new URL(c.req.url).origin)));
+// Hashed file names never change their content; private: only admins get them.
+admin.get("/assets/:file{[A-Za-z0-9._-]+}", (c) =>
+  serve(
+    c.req.raw,
+    c.env as AssetsEnv,
+    `/admin/assets/${c.req.param("file")}`,
+    "private, max-age=31536000, immutable",
+    adminCsp(new URL(c.req.url).origin),
+  ),
+);
