@@ -3,15 +3,9 @@
 import type { Sessions, ViewerSession } from "../data/session";
 import type { ViewerStore } from "../data/store";
 
-export type Section = "timeline" | "map" | "devices";
+/** タイムライン (the list and the map of a day, week or month) and 端末. */
+export type Section = "timeline" | "devices";
 export type Unit = "day" | "week" | "month";
-
-export interface Selection {
-  /** "YYYY-MM-DD", "w:YYYY-MM-DD" (Monday) or "m:YYYY-MM" */
-  key: string;
-  /** Index into the day's segments, for a selected row. */
-  index: number | null;
-}
 
 export type LoadState = { kind: "loading" } | { kind: "ready" } | { kind: "error"; message: string; status: number | null };
 
@@ -19,9 +13,13 @@ export interface State {
   section: Section;
   unit: Unit;
   device: string | null;
-  sel: Selection | null;
-  map: { unit: Unit; key: string };
+  /** The period shown (ui/period.ts periodKey); "" until the newest day is known. */
+  key: string;
+  /** The selected row of the day shown: an index into its segments. */
+  sel: number | null;
   devSel: string | null;
+  /** On a narrow screen, the selected device's details are shown on their own. */
+  devOpen: boolean;
   load: LoadState;
   online: boolean;
 }

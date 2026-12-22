@@ -54,21 +54,34 @@ export function ymLabel(key: string): string {
   return `${y}年${Number(m)}月`;
 }
 
-/** 「2026-10-14 14:05」 */
+/**
+ * One way of writing a time throughout the viewer, as the app does:
+ * 「10月14日」, 「10月14日 14:05」 and, in another year, 「2025年10月14日」.
+ */
+export function dateText(t: number, now = Date.now()): string {
+  const d = new Date(t);
+  const y = d.getFullYear() === new Date(now).getFullYear() ? "" : `${d.getFullYear()}年`;
+  return `${y}${d.getMonth() + 1}月${d.getDate()}日`;
+}
+
+/** 「10月14日 14:05」 (the year only when it is not this one). */
+export function shortTime(t: number, now = Date.now()): string {
+  return `${dateText(t, now)} ${hm(t)}`;
+}
+
+/** 「14:05」 today, else 「10月14日 14:05」. */
+export function whenText(t: number, now = Date.now()): string {
+  return todayKey(t) === todayKey(now) ? hm(t) : shortTime(t, now);
+}
+
+/** 「2026年10月14日 14:05」: the full time, on hover and focus. */
 export function absTime(t: number): string {
   const d = new Date(t);
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日 ${hm(t)}`;
 }
 
-export function absDate(t: number): string {
-  const d = new Date(t);
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-}
-
-/** 「10/14 14:05」 */
-export function shortTime(t: number): string {
-  const d = new Date(t);
-  return `${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+export function absDate(t: number, now = Date.now()): string {
+  return dateText(t, now);
 }
 
 /** 「1分以内」「15分前」「3時間前」「2日前」; 7 日以上前は日付 */
@@ -78,7 +91,7 @@ export function relTime(t: number, now = Date.now()): string {
   if (x < HOUR) return `${Math.floor(x / MIN)}分前`;
   if (x < DAY) return `${Math.floor(x / HOUR)}時間前`;
   if (x < 7 * DAY) return `${Math.floor(x / DAY)}日前`;
-  return absDate(t);
+  return dateText(t, now);
 }
 
 /** A relative time with the absolute one on hover and focus. */
@@ -86,7 +99,7 @@ export function timeEl(t: number | null, none = "なし"): HTMLElement {
   if (t === null || !Number.isFinite(t) || t <= 0) return h("span", { class: "muted" }, none);
   const rel = relTime(t);
   const iso = new Date(t).toISOString();
-  if (rel === absDate(t)) return h("time", { datetime: iso }, rel);
+  if (rel === dateText(t)) return h("time", { datetime: iso }, rel);
   const abs = absTime(t);
   return h("time", { class: "tt", tabindex: 0, datetime: iso, "data-tip": abs }, rel, h("span", { class: "sr-only" }, `（${abs}）`));
 }
