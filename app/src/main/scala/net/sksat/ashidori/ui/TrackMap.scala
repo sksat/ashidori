@@ -1,7 +1,6 @@
 package net.sksat.ashidori.ui
 
 import android.location.{Location, LocationManager}
-import android.os.Bundle
 import android.view.{Gravity, ViewGroup}
 import android.widget.FrameLayout
 import com.google.android.material.floatingactionbutton.FloatingActionButton
@@ -60,8 +59,15 @@ final case class MapMarker(at: LatLng, key: String, label: String = "", weight: 
   * its grant), within the zoom of the destination's level. The map
   * library's attribution dialog is replaced by the app's ([[showAttribution]]),
   * which adds no camera position to the links.
+  *
+  * The map view exists only once the map is on screen. Off screen it is
+  * destroyed ([[dropMapView]]), so that screens covered by others hold no
+  * map memory however many there are, and made again at the same camera with
+  * the latest data; `keepHidden` (the map tab, whose view is wanted back at
+  * once) only pauses and stops it. The screens save the camera themselves
+  * ([[camera]], [[moveTo]]).
   */
-final class TrackMap(act: MainActivity, saved: Bundle, surface: String, controlsOnTop: Boolean = false):
+final class TrackMap(act: MainActivity, surface: String, controlsOnTop: Boolean = false, keepHidden: Boolean = false):
   MapLibre.getInstance(act)
   Net.mapClient(act)
   TrackMap.enlargeCache(act)
@@ -88,6 +94,18 @@ final class TrackMap(act: MainActivity, saved: Bundle, surface: String, controls
   def detailed: Boolean = detailedFlag
   /** On screen (between [[onScreen]] and [[offScreen]]). */
   private var visible = false
+
+  /** Brings the map view's lifecycle to where it belongs now: resumed only
+    * on screen in a resumed activity, stopped off screen, so that a hidden
+    * map neither renders nor loads.
+    */
+  private def drive(): Unit =
+    if mapView != null then
+      val (start, resume) = (active, active && resumed)
+      if mvResumed && !resume then { mapView.onPause(); mvResumed = false }
+      if mvStarted && !start then { mapView.onStop(); mvStarted = false }
+      if start && !mvStarted then { mapView.onStart(); mvStarted = true }
+      if resume && !mvResumed then { mapView.onResume(); mvResumed = true }
   /** Base map loaded (or loading) on this map. */
   private var shown: Option[Outcome[MapStyle]] = None
 
@@ -114,7 +132,10 @@ final class TrackMap(act: MainActivity, saved: Bundle, surface: String, controls
     case TrackMap.CameraIntent.FitData => fitTo(dataPoints)
     case TrackMap.CameraIntent.Show(pts) => fitTo(pts)
     case TrackMap.CameraIntent.Focus(p, zoom) =>
-      map.foreach((m, _) => m.easeCamera(CameraUpdateFactory.newLatLngZoom(MLatLng(p.lat, p.lon), zoom)))
+      // In the middle of the part a sheet leaves free, as a fit.
+      map.foreach((m, _) => m.easeCamera(CameraUpdateFactory.newCameraPosition(
+        org.maplibre.android.camera.CameraPosition.Builder().target(MLatLng(p.lat, p.lon)).zoom(zoom)
+          .padding(0, 0, 0, coveredBottom.toDouble).build())))
   var onMarkerClick: (String, String) => Unit = (_, _) => ()
   /** A venue of the venue layer was picked (a tap, or TalkBack), or the pick
     * ended by a tap elsewhere on the map (None).
@@ -311,6 +332,8 @@ final class TrackMap(act: MainActivity, saved: Bundle, surface: String, controls
   def onScreen(): Unit =
     visible = true
     sync()
+    drive()
+    follow()
 
   /** The view left the screen (its screen was hidden or popped): its grant
     * ends and, holding an online map, it destroys its map view, which
@@ -320,6 +343,7 @@ final class TrackMap(act: MainActivity, saved: Bundle, surface: String, controls
   def offScreen(): Unit =
     visible = false
     sync()
+    if keepHidden then drive() else dropMapView()
 
   /** Map plus overlay controls; screens add this instead of `mapView`. */
   val view: FrameLayout =
@@ -378,9 +402,10 @@ final class TrackMap(act: MainActivity, saved: Bundle, surface: String, controls
       .setPositiveButton("閉じる", null)
       .show()
 
-  // Follow the logger's fixes; the map never turns GNSS on by itself.
-  private val stopObserving =
-    LoggerState.observe(() => LoggerState.lastFix.foreach(f => updateMyLocation(TrackMap.toLocation(f))))
+  /** Follows the logger's fixes while on screen; the map never turns GNSS on by itself. */
+  private def follow(): Unit =
+    if active then LoggerState.lastFix.foreach(f => updateMyLocation(TrackMap.toLocation(f)))
+  private val stopObserving = LoggerState.observe(() => follow())
 
   private var clickInstalled = false
   /** Re-applies the latest data after a base map change. */
@@ -391,22 +416,17 @@ final class TrackMap(act: MainActivity, saved: Bundle, surface: String, controls
   /** Camera asked for ([[moveTo]]) before the map was ready. */
   private var initialCamera: Option[(LatLng, Double)] = None
 
-  /** Bundle for the first map view only (a recreated one starts from [[initialCamera]]). */
-  private var savedState = saved
-
   /** Makes the map view (again) under the overlay controls, at the camera
     * it had, with the base map the policy picks now and the latest data.
     */
   private def makeMapView(): Unit =
     val mv = MapView(act)
-    mv.onCreate(savedState)
-    savedState = null
+    mv.onCreate(null)
     mapView = mv
     mvStarted = false
     mvResumed = false
     view.addView(mv, 0)
-    if started then { mv.onStart(); mvStarted = true }
-    if resumed then { mv.onResume(); mvResumed = true }
+    drive()
     clickInstalled = false
     requeueData()
     mv.getMapAsync { m =>
@@ -456,8 +476,6 @@ final class TrackMap(act: MainActivity, saved: Bundle, surface: String, controls
       mv.onDestroy()
       mvStarted = false
       mvResumed = false
-
-  makeMapView()
 
   /** Loads a base map (or the plain canvas without one) and (re)adds our
     * sources and layers on top of it.
@@ -906,9 +924,17 @@ final class TrackMap(act: MainActivity, saved: Bundle, surface: String, controls
     */
   def overlaysChanged(): Unit = venues.coversChanged()
 
-  /** Where the camera is: centre and zoom (None before the map is ready). */
+  /** Where the camera is: what is at the middle of the view, and the zoom
+    * (None before the map is ready). Not the camera's own target: after a
+    * fit clear of a sheet that is the middle of the part left free, and
+    * [[moveTo]] on a new map view knows nothing of the sheet.
+    */
   def camera: Option[(LatLng, Double)] =
-    mlMap.map(_.getCameraPosition).filter(_.target != null).map(c => (LatLng(c.target.getLatitude, c.target.getLongitude), c.zoom))
+    mlMap.filter(_.getCameraPosition.target != null).map { m =>
+      val (w, h) = Option(mapView).fold((0, 0))(v => (v.getWidth, v.getHeight))
+      val p = if w > 0 && h > 0 then m.getProjection.fromScreenLocation(android.graphics.PointF(w / 2f, h / 2f)) else m.getCameraPosition.target
+      (LatLng(p.getLatitude, p.getLongitude), m.getCameraPosition.zoom)
+    }
       .orElse(initialCamera)
 
   /** Puts the camera at once (no animation), also before the map is ready. */
@@ -916,6 +942,16 @@ final class TrackMap(act: MainActivity, saved: Bundle, surface: String, controls
     mlMap match
       case Some(m) => m.moveCamera(CameraUpdateFactory.newLatLngZoom(MLatLng(p.lat, p.lon), zoom))
       case None    => initialCamera = Some((p, zoom))
+
+  /** Moves the map up when `p` is under `covered` pixels at its bottom (a card that opened over it). */
+  def keepInSight(p: LatLng, covered: Int): Unit =
+    for m <- mlMap; mv <- Option(mapView) if mv.getHeight > covered do
+      val pj = m.getProjection
+      val gap = Ui.dp(48)(using act)
+      val over = pj.toScreenLocation(MLatLng(p.lat, p.lon)).y - (mv.getHeight - covered - gap)
+      if over > 0 then
+        val at = pj.toScreenLocation(m.getCameraPosition.target)
+        m.easeCamera(CameraUpdateFactory.newLatLng(pj.fromScreenLocation(android.graphics.PointF(at.x, at.y + over))))
 
   /** Fits the camera to `pts` (also before the map is ready). */
   def show(pts: Seq[LatLng]): Unit = moveCamera(TrackMap.CameraIntent.Show(pts))
@@ -934,17 +970,25 @@ final class TrackMap(act: MainActivity, saved: Bundle, surface: String, controls
         PropertyFactory.visibility(if visible then Property.VISIBLE else Property.NONE))))
     }
 
+  /** [[bottomInset]], but never more than leaves some of the map (a sheet
+    * still being laid out reports all of it covered): MapLibre would zoom
+    * out to the world.
+    */
+  private def coveredBottom: Int =
+    given Ui.Ctx = act
+    val h = Option(mapView).map(_.getHeight).getOrElse(0)
+    if h > 0 then math.max(0, math.min(bottomInset, h - 3 * Ui.dp(40) - Ui.dp(120))) else 0
+
   private def fitTo(pts: Seq[LatLng]): Unit =
     map.foreach { (m, _) =>
       val distinct = pts.distinct
       if distinct.size >= 2 then
         val b = LatLngBounds.Builder().includes(distinct.map(p => MLatLng(p.lat, p.lon)).asJava).build()
         val pad = Ui.dp(40)(using act)
-        // Never more padding than the map is tall (a sheet still being laid
-        // out reports all of it covered): MapLibre would zoom out to the world.
-        val h = Option(mapView).map(_.getHeight).getOrElse(0)
-        val bottom = if h > 0 then math.max(0, math.min(bottomInset, h - 3 * pad - Ui.dp(120)(using act))) else 0
-        m.easeCamera(CameraUpdateFactory.newLatLngBounds(b, pad, pad, pad, pad + bottom))
+        val bottom = coveredBottom
+        // Clear of the button in the top corner.
+        val top = if controlsOnTop then pad + Ui.dp(24)(using act) else pad
+        m.easeCamera(CameraUpdateFactory.newLatLngBounds(b, pad, top, pad, pad + bottom))
       else
         distinct.headOption
           .orElse(myLocation.map(l => LatLng(l.getLatitude, l.getLongitude)))
@@ -1011,21 +1055,21 @@ final class TrackMap(act: MainActivity, saved: Bundle, surface: String, controls
 
   def onStart(): Unit =
     started = true
-    if mapView != null && !mvStarted then { mapView.onStart(); mvStarted = true }
+    drive()
     sync()
+    follow()
   def onResume(): Unit =
     resumed = true
-    if mapView != null && !mvResumed then { mapView.onResume(); mvResumed = true }
+    drive()
   def onPause(): Unit =
     resumed = false
-    if mapView != null && mvResumed then { mapView.onPause(); mvResumed = false }
+    drive()
   /** In the background: as off screen ([[offScreen]]). */
   def onStop(): Unit =
     started = false
     sync()
-    if mapView != null && mvStarted then { mapView.onStop(); mvStarted = false }
+    drive()
   def onLowMemory(): Unit = if mapView != null then mapView.onLowMemory()
-  def onSaveInstanceState(b: Bundle): Unit = if mapView != null then mapView.onSaveInstanceState(b)
   def onDestroy(): Unit =
     stopBasemap()
     stopRegions()
@@ -1092,6 +1136,8 @@ object TrackMap:
 
   /** Live maps, so a base map change applies everywhere. */
   val all = scala.collection.mutable.ArrayBuffer.empty[TrackMap]
+  /** Where the map shown last is. */
+  def lastCamera: Option[(LatLng, Double)] = all.reverseIterator.flatMap(_.camera).nextOption()
 
   /** After a map destination's rule or the pause changed (which already
     * ended its grants, see [[SendGate.setRule]]): snapshots rendered outside

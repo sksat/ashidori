@@ -25,7 +25,7 @@ final class AlertBanner(act: MainActivity)(using Ctx):
     val c = card(row)
     c.setCardBackgroundColor(color(attr.errorContainer))
     // A clickable card draws its own ripple.
-    c.setOnClickListener(_ => act.openDiagnostics())
+    c.setOnClickListener(_ => act.push(DiagnosticsScreen(act)))
     c.setVisibility(View.GONE)
     c
 

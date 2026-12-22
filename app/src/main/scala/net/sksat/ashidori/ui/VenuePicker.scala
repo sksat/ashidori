@@ -30,7 +30,7 @@ final class VenuePicker(act: MainActivity, visit: Visit, onChanged: () => Unit) 
   private val timeFmt = DateTimeFormatter.ofPattern("H:mm")
   private def time(t: Long) = Instant.ofEpochMilli(t).atZone(AshidoriApp.zone).format(timeFmt)
 
-  private val map = TrackMap(act, null, MapStyle.SurfacePicker)
+  private val map = TrackMap(act, MapStyle.SurfacePicker)
   private var destroyed = false
   /** The stay's check-in as stored (read by [[reload]]): what the map marks. */
   private var existing: Option[CheckIn] = None

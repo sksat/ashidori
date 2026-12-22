@@ -25,7 +25,15 @@ object TimelineRepo:
   private val cache = java.util.concurrent.ConcurrentHashMap[LocalDate, DayTimeline]()
 
   /** Call after edits (places, mode corrections, check-ins, imports). */
-  def invalidate(): Unit = cache.clear()
+  def invalidate(): Unit =
+    cache.clear()
+    edits.incrementAndGet()
+
+  private val edits = java.util.concurrent.atomic.AtomicLong()
+  /** Raised by every [[invalidate]]: a screen that comes back compares it to
+    * know whether what it shows may be old.
+    */
+  def revision: Long = edits.get
 
   def day(date: LocalDate): DayTimeline =
     val today = LocalDate.now(AshidoriApp.zone)

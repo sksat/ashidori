@@ -2,7 +2,7 @@
 # $OUT/NAME.marks, or stills $OUT/NAME.png; capture-gifs.sh cuts them at the marks.
 # Coordinates are for a 1080x2400 screen; texts are found with uiautomator.
 
-SHEET_HANDLE_Y=1840   # the lowered day sheet's handle on the map tab
+SHEET_HANDLE_Y=1918   # the lowered sheet's handle in 「1日の記録」
 
 # The app restarted on tab $1 (a tap right after the start can be lost: retried).
 open_tab() {
@@ -27,7 +27,7 @@ mode_to() {
   tap "$1" $(($2 - 80))
 }
 
-# 日の表示: the day on the map, the sheet raised, the longest train leg picked (the map
+# 1日の記録: the day's map, the sheet raised, the longest train leg picked (the map
 # shows it), then the day before (the flight to New Chitose).
 scene_day() {
   start_day "$DAY"; sleep 3
@@ -133,7 +133,7 @@ scene_mode() {
 
 # Stills: the map (the main screen), the base maps, the status screen and its sensors.
 scene_stills() {
-  start_day "$DAY"; sleep 4
+  open_tab マップ; sleep 4
   still map
   tap_text 地図の種類を変更; sleep 3
   still base-maps
@@ -186,8 +186,8 @@ scene_regions() {
 }
 
 # The overview at the top of the README, about 20-25 s once cut:
-# - the map (the main screen): the day's route, the map panned, the day before and back
-#   with the sheet's ‹ ›, the map types;
+# - 「1日の記録」: the day's route, the map panned, the day before and back with the top
+#   bar's ‹ ›, the map types;
 # - the day sheet with a leg picked (the map shows it), the feed by day, week and month;
 # - ステータス: the recording state, the mode changed and back, then scrolled slowly
 #   through positioning, satellites and the sensors.
@@ -196,7 +196,7 @@ scene_overview() {
   open_tab ステータス; sleep 5
   tab タイムライン
   warm_feed
-  # The day's card on the feed opens it on the map (without restarting the app).
+  # The day's card on the feed opens 「1日の記録」 (without restarting the app).
   scroll_to "$(day_label "$DAY")" prefix 1900 40
   tap_text "$(day_label "$DAY")" prefix; sleep 5
   # Two recordings (the emulator stops one at 60 s): the map, then the feed and ステータス.
@@ -216,7 +216,7 @@ scene_overview() {
   rec_stop
   rec_start overview2
   sleep 0.3; mark feed
-  tap_text タイムライン; sleep 1.2
+  back; sleep 1.2
   tap_wait 週 今週; sleep 1
   tap_wait 月 今月; sleep 1.2
   tap_text ステータス; sleep 1.5

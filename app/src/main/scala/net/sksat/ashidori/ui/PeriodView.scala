@@ -72,21 +72,26 @@ final class PeriodView(act: MainActivity, map: TrackMap, summary: LinearLayout, 
 
   private def section(name: String): View = padded(text(name, 15f, bold = true), 16, 10)
 
-  def load(span: Span, anchor: LocalDate): Unit =
+  /** `again`: the period shown is read again (the record changed): what is
+    * shown stays until then, and the camera where it is. `fit`: the camera to
+    * the period.
+    */
+  def load(span: Span, anchor: LocalDate, again: Boolean = false, fit: Boolean = true): Unit =
     val my = { token += 1; token }
     val today = LocalDate.now(AshidoriApp.zone)
     val (a, b0) = span.range(anchor)
     val b = if b0.isAfter(today) then today else b0
     val days = Iterator.iterate(a)(_.plusDays(1)).takeWhile(!_.isAfter(b)).toVector
     // The totals keep their place ("—") while the period is summed up.
-    summary.removeAllViews()
-    summary.addView(stat("—", "移動距離"))
-    summary.addView(stat("—", "歩数"))
-    summary.addView(stat("—", "場所"))
-    padded(summary, 8, 8)
-    list.removeAllViews()
     val progress = tabular(caption("集計中…"))
-    list.addView(padded(progress, 16, 8))
+    if !again then
+      summary.removeAllViews()
+      summary.addView(stat("—", "移動距離"))
+      summary.addView(stat("—", "歩数"))
+      summary.addView(stat("—", "場所"))
+      padded(summary, 8, 8)
+      list.removeAllViews()
+      list.addView(padded(progress, 16, 8))
     AshidoriApp.io.execute { () =>
       val tls = days.zipWithIndex.map { (d, i) =>
         if i % 15 == 0 then act.runOnUiThread(() => if token == my then progress.setText(s"集計中… ${i}/${days.size}日"))
@@ -113,7 +118,7 @@ final class PeriodView(act: MainActivity, map: TrackMap, summary: LinearLayout, 
             MapPath(Geo.simplify(t.path.filter(f => f.time >= l.start && f.time <= l.end), tolerance), l.mode.color, l.isUncertain))
         }.filter(_.points.size >= 2)
       val regions = resolveRegions(ranked.map(_._1).take(60), db.placeRegions())
-      act.runOnUiThread(() => if token == my then render(tls, ranked, paths, regions))
+      act.runOnUiThread(() => if token == my then render(tls, ranked, paths, regions, fit && !again))
     }
 
   /** City / country per place, cached in the DB: from the offline index,
@@ -128,11 +133,12 @@ final class PeriodView(act: MainActivity, map: TrackMap, summary: LinearLayout, 
     }
 
   private def render(tls: Vector[DayTimeline], ranked: Vector[(Place, Vector[Visit])], paths: Seq[MapPath],
-                     regions: Map[Long, (String, String)]): Unit =
+                     regions: Map[Long, (String, String)], fit: Boolean): Unit =
     map.setData(
       paths,
       ranked.map((p, vs) => MapMarker(p.latLng, p.id.toString, p.displayName, vs.size.toDouble)),
-      tls.flatMap(_.checkIns).map(c => MapMarker(LatLng(c.lat, c.lon), c.id.toString, c.venueName))
+      tls.flatMap(_.checkIns).map(c => MapMarker(LatLng(c.lat, c.lon), c.id.toString, c.venueName)),
+      fit
     )
     map.onMarkerClick = (layer, key) =>
       if layer == "visit" then ranked.find(_._1.id.toString == key).foreach((p, vs) => openPlace(p, vs))
@@ -200,4 +206,4 @@ final class PeriodView(act: MainActivity, map: TrackMap, summary: LinearLayout, 
         list.addView(padded(row, 16, 2))
 
   private def openPlace(p: Place, vs: Vector[Visit]): Unit =
-    PlaceSheet(act, p, None, () => (), Some(openDay), vs).show()
+    PlaceSheet(act, p, None, () => (), vs).show()

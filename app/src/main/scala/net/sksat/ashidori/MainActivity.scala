@@ -15,7 +15,6 @@ import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.bottomnavigation.BottomNavigationView
 import com.google.android.material.chip.Chip
 import com.google.android.material.color.DynamicColors
-import com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton
 import java.io.File
 import java.time.LocalDate
 import scala.collection.mutable
@@ -23,16 +22,19 @@ import ashidori.core.*
 import ui.*
 import ui.Ui.*
 
-/** Single activity. Three tabs for looking back (timeline, map, insights),
-  * a check-in FAB for the one frequent action, and a status chip that leads
-  * to recording controls. Settings and tools are pushed on a stack.
+/** Single activity with four tabs: タイムライン, マップ (now), ステータス and 設定.
+  * A day (「1日の記録」), a period, the search, settings pages and tools are
+  * pushed on a stack over the tab they were opened from, and back returns
+  * there. Only the bottom bar, and what comes from outside (a notification,
+  * a link), changes the tab: nothing inside a screen does.
   */
 class MainActivity extends AppCompatActivity:
   private given Ctx = this
-  var selectedDate: LocalDate = LocalDate.now(AshidoriApp.zone)
 
   private var tabs: Map[Int, Screen] = Map.empty
-  private var tabId = MainActivity.TabTimeline
+  private var tabId = MainActivity.TabMap
+  /** Selecting the tab under pushed screens about to be opened again: it is not shown yet. */
+  private var reopening = false
   private val stack = mutable.Stack.empty[Screen]
   private var current: Option[Screen] = None
   private val maps = mutable.ArrayBuffer.empty[TrackMap]
@@ -40,7 +42,6 @@ class MainActivity extends AppCompatActivity:
   private var toolbar: MaterialToolbar = null
   private var content: FrameLayout = null
   private var screenHost: FrameLayout = null
-  private var fab: ExtendedFloatingActionButton = null
   private var nav: BottomNavigationView = null
 
   def snackbarAnchor: View = content
@@ -113,27 +114,11 @@ class MainActivity extends AppCompatActivity:
       t.setPadding(48, 96, 48, 48)
       setContentView(t)
       return
-    // Recreated (process killed in the background, configuration change):
-    // the day the map showed. The camera is restored by the map tab.
-    Option(savedInstanceState).flatMap(b => Option(b.getString(MainActivity.StateDate)))
-      .foreach(d => selectedDate = LocalDate.parse(d))
-
     toolbar = MaterialToolbar(this)
     toolbar.setNavigationOnClickListener(_ => if !current.exists(_.holdsBack) then pop())
 
     screenHost = FrameLayout(this)
-    fab = ExtendedFloatingActionButton(this)
-    fab.setText("チェックイン")
-    fab.setIconResource(R.drawable.ic_checkin)
-    // Check-ins are purple everywhere (map dots, chips).
-    fab.setBackgroundTintList(android.content.res.ColorStateList.valueOf(color(attr.tertiaryContainer)))
-    fab.setTextColor(color(attr.onTertiaryContainer))
-    fab.setIconTint(android.content.res.ColorStateList.valueOf(color(attr.onTertiaryContainer)))
-    fab.setOnClickListener(_ => CheckInSheet(this, None, () => current.foreach(_.onShow())).show())
-    val fabLp = FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.END)
-    fabLp.setMargins(0, 0, dp(16), dp(16))
     content = frame(screenHost)
-    content.addView(fab, fabLp)
 
     nav = BottomNavigationView(this)
     // Always show labels: icon-only tabs made the timeline hard to find.
@@ -141,14 +126,14 @@ class MainActivity extends AppCompatActivity:
     // The timeline is the home and sits in the middle, within thumb reach.
     for ((id, title, icon), order) <- Seq(
         (MainActivity.TabFeed, "タイムライン", R.drawable.ic_timeline),
-        (MainActivity.TabTimeline, "マップ", R.drawable.ic_map),
+        (MainActivity.TabMap, "マップ", R.drawable.ic_map),
         (MainActivity.TabLogger, "ステータス", R.drawable.ic_logger),
         (MainActivity.TabSettings, "設定", R.drawable.ic_settings)
       ).zipWithIndex
     do nav.getMenu.add(0, id, order, title).setIcon(icon)
 
     tabs = Map(
-      MainActivity.TabTimeline -> TimelineScreen(this, savedInstanceState),
+      MainActivity.TabMap -> MapScreen(this, savedInstanceState),
       MainActivity.TabFeed -> FeedScreen(this, savedInstanceState),
       MainActivity.TabLogger -> LoggerScreen(this),
       MainActivity.TabSettings -> SettingsScreen(this)
@@ -159,8 +144,8 @@ class MainActivity extends AppCompatActivity:
       if y > 0 then scrollY(screen) = y
     nav.setOnItemSelectedListener { item =>
       tabId = item.getItemId
-      stack.clear()
-      show(tabs(tabId))
+      clearStack()
+      if !reopening then show(tabs(tabId))
       true
     }
 
@@ -186,7 +171,7 @@ class MainActivity extends AppCompatActivity:
       override def handleOnBackPressed(): Unit =
         if current.exists(_.holdsBack) then ()
         else if stack.nonEmpty && !current.exists(_.isInstanceOf[OnboardingScreen]) then pop()
-        else if stack.isEmpty && tabId != MainActivity.TabTimeline then nav.setSelectedItemId(MainActivity.TabTimeline)
+        else if stack.isEmpty && tabId != MainActivity.TabMap then nav.setSelectedItemId(MainActivity.TabMap)
         else
           setEnabled(false)
           getOnBackPressedDispatcher.onBackPressed()
@@ -213,8 +198,6 @@ class MainActivity extends AppCompatActivity:
           catch case e: Exception => Log.e("debug sync failed", e)
         }
     if debuggable then debugDownloads(getIntent)
-    // Debug builds: `--es ashidori.date 2026-11-12` opens that day on the map tab.
-    if debuggable then Option(getIntent.getStringExtra("ashidori.date")).foreach(d => selectedDate = LocalDate.parse(d))
     if debuggable && getIntent.getBooleanExtra("ashidori.sim", false) then
       AshidoriApp.io.execute { () =>
         val today = LocalDate.now(AshidoriApp.zone)
@@ -247,7 +230,7 @@ class MainActivity extends AppCompatActivity:
         runOnUiThread(() => current.foreach(_.onShow()))
       }
 
-    LoggerState.observe(() => updateStatusChip())
+    unobserveStatus = LoggerState.observe(() => updateStatusChip())
     updateStatusChip()
     net.sksat.ashidori.sync.SyncScheduler.schedule(this)
 
@@ -258,16 +241,37 @@ class MainActivity extends AppCompatActivity:
       if fresh then handleIntent(getIntent)
     else
       // Recreated: the tab that was open.
-      val tab = Option(savedInstanceState).map(_.getInt(MainActivity.StateTab, MainActivity.TabTimeline))
-        .filter(tabs.contains).getOrElse(MainActivity.TabTimeline)
+      val tab = Option(savedInstanceState).map(_.getInt(MainActivity.StateTab, MainActivity.TabMap))
+        .filter(tabs.contains).getOrElse(MainActivity.TabMap)
+      // Recreated: the screens that were over the tab, and where each was
+      // scrolled to. The tab under them is not shown before they are left.
+      val pushed = Option(savedInstanceState).flatMap(b => Option(b.getString(MainActivity.StateStack)))
+        .toVector.flatMap(NavState.decode(_, DayTrack.today))
+      reopening = pushed.nonEmpty
       nav.setSelectedItemId(tab)
-      if fresh then handleIntent(getIntent)
+      reopening = false
+      for e <- pushed do
+        val s = reopen(e.screen)
+        stack.push(s)
+        if e.scroll > 0 then scrollY(s) = e.scroll
+      stack.headOption.foreach(show)
+      if fresh then
+        handleIntent(getIntent)
+        if debuggable then debugDay(getIntent)
 
   override def onNewIntent(intent: Intent): Unit =
     super.onNewIntent(intent)
     if AshidoriApp.newerDatabase.isDefined then return
     if BasemapDownload.debuggable then debugDownloads(intent)
     handleIntent(intent)
+    if BasemapDownload.debuggable then debugDay(intent)
+
+  /** Debug builds: `--es ashidori.date 2026-11-12` opens that day over the tab. */
+  private def debugDay(intent: Intent): Unit =
+    Option(intent.getStringExtra("ashidori.date")).foreach { d =>
+      clearStack()
+      openDay(LocalDate.parse(d))
+    }
 
   /** A registration link that arrived during onboarding, opened when it ends. */
   private var pendingLink: Option[String] = None
@@ -306,7 +310,7 @@ class MainActivity extends AppCompatActivity:
       intent.removeExtra(MainActivity.ExtraOpenDiagnostics)
       openDiagnostics()
     if intent.getBooleanExtra(MainActivity.ExtraOpenLogger, false) && Settings.onboarded then
-      stack.clear()
+      clearStack()
       nav.setSelectedItemId(MainActivity.TabLogger)
       // The notification's 停止: the same confirmation as the stop button.
       if intent.getBooleanExtra(MainActivity.ExtraConfirmStop, false) then
@@ -326,26 +330,26 @@ class MainActivity extends AppCompatActivity:
       case None =>
         android.widget.Toast.makeText(this, "登録リンクの形式が正しくありません", android.widget.Toast.LENGTH_LONG).show()
       case Some(link) =>
-        stack.clear()
+        clearStack()
         if tabId == MainActivity.TabSettings then show(tabs(tabId)) else nav.setSelectedItemId(MainActivity.TabSettings)
         push(SyncSettingsScreen(this, Some(link)))
 
-  /** 設定 › 端末診断 (from an alert or the status tab's banner). */
-  def openDiagnostics(): Unit =
-    stack.clear()
+  /** 設定 › 端末診断, from an alert notification. */
+  private def openDiagnostics(): Unit =
+    clearStack()
     if tabId == MainActivity.TabSettings then show(tabs(tabId)) else nav.setSelectedItemId(MainActivity.TabSettings)
     push(DiagnosticsScreen(this))
 
   private def finishOnboarding(): Unit =
     Settings.onboarded = true
-    stack.clear()
-    current = None
-    tabId = MainActivity.TabTimeline
-    nav.setSelectedItemId(MainActivity.TabTimeline)
-    show(tabs(MainActivity.TabTimeline))
+    clearStack()
+    tabId = MainActivity.TabMap
+    nav.setSelectedItemId(MainActivity.TabMap)
+    show(tabs(MainActivity.TabMap))
     pendingLink.foreach(openPairLink)
     pendingLink = None
 
+  private var unobserveStatus: () => Unit = () => ()
   private def updateStatusChip(): Unit =
     val badge = nav.getOrCreateBadge(MainActivity.TabLogger)
     badge.setVisible(!LoggerState.running)
@@ -362,42 +366,77 @@ class MainActivity extends AppCompatActivity:
       val s = stack.pop()
       s.onHide()
       current = None
+      close(s)
       show(if stack.nonEmpty then stack.top else tabs(tabId))
 
   /** The screen shown now. */
   def currentScreen: Option[Screen] = current
+
+  /** A pushed screen left for good. */
+  private def close(s: Screen): Unit =
+    covered.remove(s).foreach((dialog, _) => dialog.dismiss())
+    scrollY -= s
+    s.onDestroy()
+
+  /** Leaves every pushed screen, to show a tab next. */
+  private def clearStack(): Unit =
+    if stack.nonEmpty then
+      current.foreach(_.onHide())
+      current = None
+      val left = stack.toList
+      stack.clear()
+      left.foreach(close)
+    // A sheet kept for the way back does not come up on a later visit of its tab.
+    covered.values.foreach((dialog, _) => dialog.dismiss())
+    covered.clear()
+
+  private def reopen(s: PushedScreen): Screen = s match
+    case d: PushedScreen.Day    => DayScreen(this, d)
+    case p: PushedScreen.Period => PeriodScreen(this, p)
+    case PushedScreen.Search(q) => SearchScreen(this, Some(q))
 
   /** `s` is the screen shown now (the same instance). */
   def showing(s: Screen): Boolean = current.exists(_ eq s)
 
   def openSearch(): Unit = push(SearchScreen(this))
 
-  /** A day on the タイムライン tab (日), from the map. */
-  def openTimeline(d: LocalDate): Unit =
-    stack.clear()
-    tabs(MainActivity.TabFeed) match
-      case f: FeedScreen => f.showFrom(d)
-      case _             => ()
-    if tabId == MainActivity.TabFeed then show(tabs(tabId)) else nav.setSelectedItemId(MainActivity.TabFeed)
+  /** Week / month / year summary, over the current screen. */
+  def openPeriod(span: Span, d: LocalDate): Unit = push(PeriodScreen(this, PushedScreen.Period(span.toString, d)))
 
-  /** Week / month / year summary, pushed over the current tab. */
-  private lazy val periodScreen = TimelineScreen(this, null, Seq(Span.Week, Span.Month, Span.Year))
-  def openPeriod(span: Span, d: LocalDate): Unit =
-    periodScreen.showPeriod(span, d)
-    push(periodScreen)
+  /** 「1日の記録」 of `d`, over the current screen (from the feed, a period, places, search). */
+  def openDay(d: LocalDate): Unit = push(DayScreen(this, PushedScreen.Day(d)))
 
-  /** Jump to a day on the map tab (from the feed, places, search). */
-  def openDay(d: LocalDate): Unit =
-    selectedDate = d
-    stack.clear()
-    if tabId == MainActivity.TabTimeline then show(tabs(tabId)) else nav.setSelectedItemId(MainActivity.TabTimeline)
+  /** Sheets put away while a day opened from them is shown, by the screen
+    * they are over, with what to do when they are back.
+    */
+  private val covered = mutable.Map.empty[Screen, (android.app.Dialog, () => Unit)]
+
+  /** [[openDay]] from a sheet over the current screen: back returns to the
+    * sheet, as it was. The day already shown under the sheet is not opened
+    * again: the sheet closes.
+    */
+  def openDayFrom(dialog: android.app.Dialog, d: LocalDate, returned: () => Unit): Unit =
+    current.foreach {
+      case s: DayScreen if s.shows(d) => dialog.dismiss()
+      case s =>
+        dialog.hide()
+        covered(s) = (dialog, returned)
+        openDay(d)
+    }
+
+  /** The record was edited by a screen that is not shown any more (取り消し on
+    * the snackbar after leaving it): the one shown brings itself up to date.
+    */
+  def recordEdited(): Unit = current.foreach(_.onShow())
+
+  /** The app is in the foreground (something is seen of it). */
+  def inForeground: Boolean = getLifecycle.getCurrentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
 
   private def show(s: Screen): Unit =
     current.filterNot(_ eq s).foreach { old =>
-      MainActivity.scroller(old.view).foreach(v => scrollY(old) = v.getScrollY)
+      scrollY(old) = scrolled(old)
       old.onHide()
     }
-    setFabLift(0)
     screenHost.removeAllViews()
     Option(s.view.getParent).foreach(_.asInstanceOf[ViewGroup].removeView(s.view))
     screenHost.addView(s.view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -407,20 +446,35 @@ class MainActivity extends AppCompatActivity:
     // The top bar is only for pushed pages (title and back); tab roots use the full height.
     toolbar.setVisibility(if onboarding || !pushed then View.GONE else View.VISIBLE)
     nav.setVisibility(if pushed then View.GONE else View.VISIBLE)
-    fab.setVisibility(if !pushed && tabId == MainActivity.TabTimeline then View.VISIBLE else View.GONE)
+    bar.foreach(toolbar.removeView)
+    bar = None
     if pushed then
       toolbar.setNavigationIcon(R.drawable.ic_arrow_back)
       toolbar.setNavigationContentDescription("戻る")
-      toolbar.setTitle(s.title)
+      toolbar.setTitle(if s.bar.isDefined then "" else s.title)
+      // After the back button, also for TalkBack.
+      bar = s.bar
+      bar.foreach { v =>
+        val lp = Toolbar.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER_VERTICAL)
+        toolbar.addView(v, lp)
+      }
     else
       toolbar.setNavigationIcon(null)
       // Tab roots: the bottom bar already says where you are.
       toolbar.setTitle("")
     s.onShow()
+    // The sheet a day was opened from, again.
+    covered.remove(s).foreach { (dialog, returned) =>
+      dialog.show()
+      returned()
+    }
     // Screens stay alive across tab switches, but a re-attached scroll view
     // may come back at the top: put it back where the user left it (unless
     // the screen started over in onShow, see forgetScroll).
     for y <- scrollY.remove(s) if y > 0; v <- MainActivity.scroller(s.view) do restoreScroll(v, y)
+
+  /** The current screen's own view in the top bar ([[Screen.bar]]). */
+  private var bar: Option[View] = None
 
   def registerMap(m: TrackMap): Unit = maps += m
   /** A map destroyed before the activity (the venue picker's). */
@@ -429,40 +483,52 @@ class MainActivity extends AppCompatActivity:
   /** Scroll position of each hidden screen's main scroll view. */
   private val scrollY = mutable.Map.empty[Screen, Int]
 
+  /** The position the current screen is still to be put back to. */
+  private var returning: Option[(Screen, Int)] = None
+
+  /** Where `s` is scrolled to; one not yet back where it was, that position. */
+  private def scrolled(s: Screen): Int =
+    returning.collect { case (r, y) if r eq s => y }.orElse(scrollY.get(s))
+      .getOrElse(MainActivity.scroller(s.view).fold(0)(_.getScrollY))
+
   /** `s` shows new content from the top: do not restore its old position. */
-  def forgetScroll(s: Screen): Unit = scrollY -= s
+  def forgetScroll(s: Screen): Unit =
+    scrollY -= s
+    returning = returning.filterNot(_._1 eq s)
 
   /** Scrolls `v` to `y`, again on each layout until its content is tall
-    * enough (content loaded on showing, e.g. the feed's pages, may take a
-    * moment); gives up after three seconds.
+    * enough (content loaded on showing, e.g. a period's totals, may take a
+    * moment); gives up when the user touches the screen first, or leaves it.
     */
   private def restoreScroll(v: View, y: Int): Unit =
-    val until = System.currentTimeMillis() + 3000
+    val since = touches
+    val screen = current
+    returning = screen.map(_ -> y)
+    def done(): Unit = returning = returning.filterNot((s, _) => screen.contains(s))
     val obs = v.getViewTreeObserver
     // Only once the content reaches that far; never a clamped part-way position.
     def reaches = v match
       case g: ViewGroup if g.getChildCount > 0 => g.getChildAt(0).getHeight - v.getHeight >= y
       case _                                   => false
     lazy val listener: android.view.ViewTreeObserver.OnGlobalLayoutListener = () =>
-      val ok = reaches
+      val live = touches == since && current == screen && returning.nonEmpty
+      val ok = live && reaches
       if ok then v.scrollTo(0, y)
-      if ok || System.currentTimeMillis() > until then v.getViewTreeObserver.removeOnGlobalLayoutListener(listener)
+      if ok || !live then
+        done()
+        if obs.isAlive then obs.removeOnGlobalLayoutListener(listener)
+        v.getViewTreeObserver.removeOnGlobalLayoutListener(listener)
     obs.addOnGlobalLayoutListener(listener)
-    v.post(() => if reaches then v.scrollTo(0, y))
+    v.post(() => if touches == since && returning.nonEmpty && reaches then { v.scrollTo(0, y); done() })
 
-  /** Raise the check-in button by `px` (the map tab keeps it above its sheet). */
-  def setFabLift(px: Int): Unit =
-    val lp = fab.getLayoutParams.asInstanceOf[FrameLayout.LayoutParams]
-    if lp.bottomMargin != dp(16) + px then
-      lp.bottomMargin = dp(16) + px
-      fab.setLayoutParams(lp)
+  /** Touches of the screen so far ([[restoreScroll]]). */
+  private var touches = 0
+  override def dispatchTouchEvent(e: android.view.MotionEvent): Boolean =
+    if e.getActionMasked == android.view.MotionEvent.ACTION_DOWN then touches += 1
+    super.dispatchTouchEvent(e)
 
   /** A pushed screen whose title depends on its state calls this when it changes. */
   def updateTitle(): Unit = if stack.nonEmpty then current.foreach(s => toolbar.setTitle(s.title))
-
-  /** Check-in is about "now": the timeline hides it for week/month/year. */
-  def setCheckInVisible(v: Boolean): Unit =
-    fab.setVisibility(if v && stack.isEmpty && tabId == MainActivity.TabTimeline then View.VISIBLE else View.GONE)
 
   override def onStart(): Unit =
     super.onStart()
@@ -493,20 +559,22 @@ class MainActivity extends AppCompatActivity:
     maps.foreach(_.onLowMemory())
   override def onSaveInstanceState(out: Bundle): Unit =
     super.onSaveInstanceState(out)
-    maps.foreach(_.onSaveInstanceState(out))
     out.putInt(MainActivity.StateTab, tabId)
-    for (id, screen) <- tabs do
-      val y = if current.exists(_ eq screen) then MainActivity.scroller(screen.view).fold(0)(_.getScrollY)
-        else scrollY.getOrElse(screen, 0)
-      if y > 0 then out.putInt(MainActivity.StateScroll + id, y)
-    out.putString(MainActivity.StateDate, selectedDate.toString)
+    // The map tab has no list of its own to scroll.
+    for (id, screen) <- tabs if id != MainActivity.TabMap; y = scrolled(screen) if y > 0 do
+      out.putInt(MainActivity.StateScroll + id, y)
+    out.putString(MainActivity.StateStack,
+      NavState.encode(NavState.keep(stack.reverseIterator.map(s => s.saved.map(NavState.Entry(_, scrolled(s)))).toSeq)))
     tabs.values.foreach {
-      case t: TimelineScreen => t.saveState(out)
-      case f: FeedScreen     => f.saveState(out)
-      case _                 => ()
+      case m: MapScreen  => m.saveState(out)
+      case f: FeedScreen => f.saveState(out)
+      case _             => ()
     }
   override def onDestroy(): Unit =
+    unobserveStatus()
     current.foreach(_.onHide())
+    covered.values.foreach((dialog, _) => dialog.dismiss())
+    stack.foreach(_.onDestroy())
     tabs.values.foreach(_.onDestroy())
     maps.toList.foreach(_.onDestroy())
     super.onDestroy()
@@ -526,12 +594,13 @@ object MainActivity:
   val ExtraConfirmStop = "ashidori.confirmStop"
   /** From an alert notification: 設定 › 端末診断. */
   val ExtraOpenDiagnostics = "ashidori.openDiagnostics"
-  val TabTimeline = 1
+  val TabMap = 1
   val TabFeed = 2
   val TabLogger = 4
   val TabSettings = 5
   private val StateTab = "tab"
-  private val StateDate = "selectedDate"
+  /** The pushed screens ([[NavState]]). */
+  private val StateStack = "stack"
   /** Prefix of a tab's scroll position, followed by its tab id. */
   private val StateScroll = "scroll."
 

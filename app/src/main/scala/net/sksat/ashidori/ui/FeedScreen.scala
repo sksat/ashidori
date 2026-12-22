@@ -87,7 +87,7 @@ final class RouteSketchView(c: Context, legs: Seq[(Seq[LatLng], Int)], stays: Se
 
 /** タイムライン: everything newest first, scrolling back without end.
   * 日 is one continuous rail of stays and trips with date headings; 週 and 月
-  * show one card per period. Tapping opens the day on the map or the period.
+  * show one card per period. Tapping opens the day (「1日の記録」) or the period.
   */
 final class FeedScreen(act: MainActivity, saved: android.os.Bundle = null) extends Screen:
   private given Ctx = act
@@ -154,16 +154,6 @@ final class FeedScreen(act: MainActivity, saved: android.os.Bundle = null) exten
     f.addView(searchFab, lp)
     f
 
-  /** Open 日 at a given day (older days continue below it). */
-  def showFrom(d: LocalDate): Unit =
-    act.forgetScroll(this)
-    restoreTarget = None
-    startAt = Some(d).filter(_ != LocalDate.now(AshidoriApp.zone))
-    if unit != Span.Day then
-      unit = Span.Day
-      toggle.check(unitButtons(Span.Day).getId)
-    cursor = LocalDate.MIN // forces a reload on show
-
   /** Start of the next period to load (going back in time). */
   private var cursor: LocalDate = LocalDate.MIN
   private var oldest: Option[LocalDate] = None
@@ -178,6 +168,10 @@ final class FeedScreen(act: MainActivity, saved: android.os.Bundle = null) exten
   private val dayBoxes = scala.collection.mutable.Map.empty[LocalDate, LinearLayout]
   /** Each shown period card (週 / 月) by its first day, so one can be redrawn in place. */
   private val periodBoxes = scala.collection.mutable.Map.empty[LocalDate, View]
+  /** What each shown day or period card was drawn from ([[look]]). */
+  private val looks = scala.collection.mutable.Map.empty[LocalDate, Any]
+  /** The record's [[TimelineRepo.revision]] the whole feed was drawn from. */
+  private var drawnRevision = TimelineRepo.revision
   private lazy val rows = DayRows(act, tl => refreshDay(tl.date))
   /** Show 日 starting from this day instead of today (from the map). */
   private var startAt: Option[LocalDate] = None
@@ -240,6 +234,8 @@ final class FeedScreen(act: MainActivity, saved: android.os.Bundle = null) exten
       loadedAt = System.currentTimeMillis()
       if unit == Span.Day then { if dayBoxes.contains(today) then refreshDay(today) }
       else refreshPeriod(unit.range(today)._1)
+    // Something was edited on another screen (「1日の記録」 opened from here).
+    if drawnRevision != TimelineRepo.revision then catchUp()
 
   /** Leaving (before its views detach): no day map starts until it is shown again. */
   override def onHide(): Unit = DayMap.hold()
@@ -257,6 +253,8 @@ final class FeedScreen(act: MainActivity, saved: android.os.Bundle = null) exten
     done = false
     loading = false
     dayBoxes.clear()
+    looks.clear()
+    drawnRevision = TimelineRepo.revision
     periodBoxes.clear()
     if act.showing(this) then DayMap.release()
     if unit != Span.Day then startAt = None
@@ -300,6 +298,7 @@ final class FeedScreen(act: MainActivity, saved: android.os.Bundle = null) exten
           else periods.foreach { (a, tls) =>
             val card = periodCard(sp, a, tls, today)
             periodBoxes(a) = card
+            looks(a) = tls.map(look)
             items.addView(card)
           }
           val reachedEnd = oldest.forall(o => cursor.isBefore(unit.range(o)._1))
@@ -327,11 +326,12 @@ final class FeedScreen(act: MainActivity, saved: android.os.Bundle = null) exten
 
   private def fillDay(box: LinearLayout, tl: DayTimeline, today: LocalDate, first: Boolean): Unit =
     box.removeAllViews()
+    looks(tl.date) = look(tl)
     if !first then box.addView(divider())
     box.addView(dayHeading(tl, today))
     DayMap.view(act, tl).foreach { m =>
       m.setOnClickListener(_ => act.openDay(tl.date))
-      m.setContentDescription("この日の地図。タップでマップを開く")
+      m.setContentDescription("この日の地図。タップで1日の記録を開く")
       box.addView(m)
     }
     // Newest first, like the rest of the feed.
@@ -359,8 +359,45 @@ final class FeedScreen(act: MainActivity, saved: android.os.Bundle = null) exten
               items.removeViewAt(i)
               items.addView(card, i)
               periodBoxes(a) = card
+              looks(a) = tls.map(look)
         }
       }
+
+  /** What a day's rows and totals say, to tell whether an edit changed it. */
+  private def look(tl: DayTimeline): Any =
+    val rows = tl.segments.map {
+      case v: Visit => (v.start, v.end, v.placeId.flatMap(id => tl.places.get(id).map(p => (p.displayName, p.kind, p.area, tl.suggestions.get(id)))))
+      case t: Trip => t.legs.map(l => (l.start, l.end, l.mode, l.corrected, l.steps))
+      case u: Unrecorded => (u.start, u.end)
+    }
+    (tl.summary, rows, tl.checkIns.map(c => (c.id, c.time, c.venueName)))
+
+  /** Reads the shown days (or periods) again, those in sight first, and
+    * redraws in place the ones an edit changed; the scroll position stays.
+    * Ends when the feed is left (the next show starts over).
+    */
+  private def catchUp(): Unit =
+    val gen = generation
+    val revision = TimelineRepo.revision
+    val sp = unit
+    def live = gen == generation && revision == TimelineRepo.revision && act.showing(this)
+    val boxes: collection.Map[LocalDate, View] = if sp == Span.Day then dayBoxes else periodBoxes
+    val y = scroller.getScrollY
+    def next(rest: List[LocalDate]): Unit = rest match
+      case Nil => drawnRevision = revision
+      case a :: more =>
+        AshidoriApp.io.execute { () =>
+          val today = LocalDate.now(AshidoriApp.zone)
+          val to = Seq(sp.range(a)._2, today).min
+          val tls = Iterator.iterate(to)(_.minusDays(1)).takeWhile(!_.isBefore(a)).map(TimelineRepo.day).toVector
+          act.runOnUiThread { () =>
+            if live then
+              if sp == Span.Day then { if !tls.headOption.map(look).exists(looks.get(a).contains) then refreshDay(a) }
+              else if !looks.get(a).contains(tls.map(look)) then refreshPeriod(a)
+              next(more)
+          }
+        }
+    next(boxes.toList.sortBy((_, v) => math.max(v.getTop - y, y - v.getBottom)).map(_._1))
 
   /** After an edit (place name, mode), rebuild just that day. */
   private def refreshDay(d: LocalDate): Unit =
@@ -397,8 +434,8 @@ final class FeedScreen(act: MainActivity, saved: android.os.Bundle = null) exten
     row.setPadding(dp(16), dp(18), dp(16), dp(6))
     row.setMinimumHeight(dp(48))
     row.setBackgroundResource(android.R.drawable.list_selector_background)
-    // The heading opens the day on the map.
-    row.setContentDescription(s"${d.format(dayFmt)}。タップで地図を開く")
+    // The heading opens the day.
+    row.setContentDescription(s"${d.format(dayFmt)}。タップで1日の記録を開く")
     row.setOnClickListener(_ => act.openDay(d))
     row
 
