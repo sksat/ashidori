@@ -4,7 +4,8 @@
 import { describe, expect, it } from "vitest";
 import { buf, concat, fromBase64UrlExact, hex, toBase64Url } from "../src/data/bytes";
 import { importBatchKey } from "../src/data/crypto";
-import { ATTEMPT_MS, PairingAttempt, type EndReason, type PairingDeps, type PairingEvent } from "../src/data/pairing";
+import { ATTEMPT_MS, atCap, PairingAttempt, parseViewerSlots, type EndReason, type PairingDeps, type PairingEvent } from "../src/data/pairing";
+import { slotHashOf, type SlotKeeper } from "../src/data/slot";
 import { appNonceOf, commitOf, grantInfo, newKeyPair, sasWords, sha256, suite, transcriptOf } from "../src/data/paircrypto";
 
 const rand = (n: number) => crypto.getRandomValues(new Uint8Array(n));
@@ -53,6 +54,12 @@ class Fake {
   /** Active viewers of the user (the cap is 5). */
   viewers = 0;
   activateOnGet = true;
+  /** Report the user's viewer slots in the polls, as the server of migration 0009 does. */
+  reportViewers = false;
+  /** Whether the viewer carries the attempt's slot hash (slotBound). */
+  slotBound = true;
+  /** A server before migration 0009's code: refuses the slot fields. */
+  noSlotFields = false;
 
   deps(extra: Partial<PairingDeps> = {}): PairingDeps {
     return {
@@ -114,6 +121,7 @@ class Fake {
     }
     const json = (status: number, b: unknown) => new Response(JSON.stringify(b), { status, headers: { "Content-Type": "application/json" } });
     if (path === "/v1/viewer-pairings" && method === "POST") {
+      if (this.noSlotFields && ("slotHash" in body! || "replaces" in body!)) return json(400, { error: "unexpected fields" });
       const status = this.createAnswers.shift() ?? 201;
       if (status === 409) return json(409, { error: "token already in use" });
       this.tokenHash = String(body!.tokenHash);
@@ -129,7 +137,11 @@ class Fake {
       if (this.activateOnGet) this.activate();
       const out: Record<string, unknown> = { state: this.state, expiresAt: 1_760_000_600_000 };
       if (this.nA && this.state !== "aborted") Object.assign(out, { nA: toBase64Url(this.nA), scope: this.scope, ttl: this.ttl });
-      if (this.state === "active") Object.assign(out, { grant: toBase64Url(this.grant!), deviceId: this.deviceId, viewerExpiresAt: 1_760_003_600_000 });
+      if (this.state === "active") Object.assign(out, { grant: toBase64Url(this.grant!), deviceId: this.deviceId, viewerExpiresAt: 1_760_003_600_000, slotBound: this.slotBound });
+      if (this.reportViewers && ["claimed", "nonce", "revealed"].includes(this.state)) {
+        const slots = Array.from({ length: this.viewers }, (_, i) => 1_760_001_000_000 + i);
+        out.viewers = { max: 5, active: this.viewers, replaces: false, nextFreeAt: slots[0] ?? null, approved: !!this.grant, ...(this.grant ? { slots } : {}) };
+      }
       return json(200, out);
     }
     if (path === `${base}/reveal`) {
@@ -574,5 +586,104 @@ describe("pairing v1: at the viewer cap", () => {
     const { events } = await runAttempt(f, confirmOnWords);
     expect(endOf(events)).toBe("done");
     expect(events.some((e) => e.kind === "limit")).toBe(false);
+  });
+});
+
+describe("pairing v1: the viewer slots and the tab's slot secret", () => {
+  /** A keeper with a fixed previous R; records what the page saves. */
+  function keeper(prev: Uint8Array | null): SlotKeeper {
+    return { previous: async () => prev, save() {}, clear() {}, hold() {} };
+  }
+
+  it("names a new slot and the previous one, and hands the new R over once the server bound it", async () => {
+    const f = new Fake();
+    f.onGet = honestApp;
+    const prev = rand(32);
+    const { events } = await runAttempt(f, confirmOnWords, { slot: keeper(prev) });
+    const body = f.reqs[0]!.body!;
+    expect(Object.keys(body).sort()).toEqual(["commit", "replaces", "slotHash", "tokenHash"]);
+    expect(body.replaces).toBe(toBase64Url(prev));
+    const done = events.at(-1) as Extract<PairingEvent, { kind: "done" }>;
+    expect(done.slot).not.toBeNull();
+    expect(body.slotHash).toBe(await slotHashOf(done.slot!));
+    expect(hex(done.slot!)).not.toBe(hex(prev));
+  });
+
+  it("without a previous registration, names only the new slot; an unbound viewer hands no R over", async () => {
+    const f = new Fake();
+    f.onGet = honestApp;
+    f.slotBound = false;
+    const { events } = await runAttempt(f, confirmOnWords, { slot: keeper(null) });
+    expect(Object.keys(f.reqs[0]!.body!).sort()).toEqual(["commit", "slotHash", "tokenHash"]);
+    expect(events.at(-1)).toMatchObject({ kind: "done", slot: null });
+  });
+
+  it("a server that refuses the slot fields gets the create again without them", async () => {
+    const f = new Fake();
+    f.onGet = honestApp;
+    f.noSlotFields = true;
+    const { events } = await runAttempt(f, confirmOnWords, { slot: keeper(rand(32)) });
+    expect(f.reqs.filter((r) => r.path === "/v1/viewer-pairings")).toHaveLength(2);
+    expect(f.reqs[1]!.body).toEqual({ commit: toBase64Url(f.commit), tokenHash: f.tokenHash });
+    expect(events.at(-1)).toMatchObject({ kind: "done", slot: null });
+  });
+
+  it("reports the slots once claimed, before the words", async () => {
+    const f = new Fake();
+    f.onGet = honestApp;
+    f.reportViewers = true;
+    f.viewers = 2;
+    const { events } = await runAttempt(f, confirmOnWords);
+    const first = events.findIndex((e) => e.kind === "viewers");
+    expect(first).toBeGreaterThan(0);
+    expect(first).toBeLessThan(events.findIndex((e) => e.kind === "words"));
+    expect(events[first]).toMatchObject({ viewers: { max: 5, active: 2, approved: false, slots: null } });
+    expect(endOf(events)).toBe("done");
+  });
+
+  it("confirm → approve at the cap: shows the cap, and confirms again by itself once a slot is free", async () => {
+    const f = new Fake();
+    f.viewers = 5;
+    f.reportViewers = true;
+    // Only the browser's confirmation activates here (the app's approval was refused).
+    f.activateOnGet = false;
+    let freeAt = -1;
+    f.onGet = async (x, n) => {
+      if (n === 1) x.claim();
+      if (n === 2) await x.nonce();
+      if (x.state === "revealed" && x.confirmed && !x.grant) {
+        await x.approve();
+        freeAt = n + 3;
+      }
+      if (n === freeAt) x.viewers = 4;
+    };
+    const { events } = await runAttempt(f, confirmOnWords);
+    expect(endOf(events)).toBe("done");
+    const kinds = events.map((e) => e.kind);
+    expect(kinds.indexOf("limit")).toBeGreaterThan(kinds.indexOf("waiting"));
+    const capped = events.find((e) => e.kind === "viewers" && e.viewers.approved) as Extract<PairingEvent, { kind: "viewers" }>;
+    expect(capped.viewers.slots).toHaveLength(5);
+    expect(f.reqs.filter((r) => r.path.endsWith("/confirm"))).toHaveLength(2);
+  });
+
+  it("never confirms for the user: a free slot before 「一致する」 sends nothing", async () => {
+    const f = new Fake();
+    f.onGet = honestApp;
+    f.reportViewers = true;
+    const { events } = await runAttempt(f, (e, a) => {
+      if (e.kind === "words") setTimeout(() => void a.mismatch(), 0);
+    });
+    expect(endOf(events)).toBe("mismatch");
+    expect(f.reqs.some((r) => r.path.endsWith("/confirm"))).toBe(false);
+  });
+
+  it("parses the slots strictly", () => {
+    expect(parseViewerSlots({ max: 5, active: 5, replaces: false, nextFreeAt: 1, approved: true, slots: [1, 2] })).toMatchObject({ slots: [1, 2] });
+    expect(parseViewerSlots({ max: 5, active: 1, replaces: true, nextFreeAt: null, approved: false })).toMatchObject({ slots: null });
+    expect(parseViewerSlots({ max: 5, active: -1, replaces: false, nextFreeAt: null, approved: false })).toBeNull();
+    expect(parseViewerSlots({ max: 5, active: 1, replaces: "no", nextFreeAt: null, approved: false })).toBeNull();
+    expect(parseViewerSlots({ max: 5, active: 1, replaces: false, nextFreeAt: null, approved: true, slots: ["x"] })).toBeNull();
+    expect(parseViewerSlots([1])).toBeNull();
+    expect(atCap(parseViewerSlots({ max: 5, active: 5, replaces: false, nextFreeAt: 1, approved: false }))).toBe(true);
   });
 });
