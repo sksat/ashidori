@@ -142,6 +142,8 @@ async function forget(): Promise<void> {
   ctx.store?.close();
   ctx.store = null;
   ctx.session = null;
+  // Now, not at the next render: that one may wait for the storage below.
+  disposeTimeline(true);
   state.device = null;
   state.key = "";
   state.sel = null;
