@@ -12,6 +12,7 @@
 // 「最初からやり直す」. Dev builds add a panel that registers with a pasted
 // device token and batch key; production builds do not contain it.
 
+import { SESSION_MS } from "../data/idle";
 import { atCap, type EndReason, type PairingEvent, type ViewerSlots } from "../data/pairing";
 import { DEV_PANEL, devSession, pairingV1, type KeyStorage, type Pairing, type PairingControl, type ViewerSession } from "../data/session";
 import { viewerQrUri } from "../data/viewerqr";
@@ -169,7 +170,8 @@ function onEvent(attempt: PairingControl, e: PairingEvent): void {
       $<HTMLElement>("#pair-wait")?.focus();
       break;
     case "done":
-      lastCtx?.paired(e.session, e.slot);
+      // Limits that already passed discard the key at once; the lock state is shown instead.
+      if (lastCtx && !lastCtx.paired(e.session, e.slot)) return;
       show({ k: "done", session: e.session });
       break;
     case "ended":
@@ -248,7 +250,14 @@ function countdown(): HTMLElement {
   );
 }
 
-const ttlLabel = (ttl: number) => (ttl === 86400 ? "24時間" : ttl === 3600 ? "1時間" : `${Math.round(ttl / 60)}分`);
+/**
+ * The period the browser can read for: what the app chose, at most 12 hours
+ * (the server caps a 24-hour choice of released apps; data/idle.ts).
+ */
+export const ttlLabel = (ttl: number) => {
+  const s = Math.min(ttl, SESSION_MS / 1000);
+  return s % 3600 === 0 ? `${s / 3600}時間` : `${Math.round(s / 60)}分`;
+};
 
 /**
  * What the user's viewer slots mean for this registration, once an app
@@ -374,7 +383,7 @@ function wordsStep(v: Extract<View, { k: "words" }>): HTMLElement {
     h(
       "div",
       { class: "kv" },
-      h("dl", null, h("dt", null, "範囲"), h("dd", null, v.scope === "batch-v1" ? "すべての記録の閲覧" : v.scope), h("dt", null, "期限"), h("dd", null, `${ttlLabel(v.ttl)}（アプリで選択）`)),
+      h("dl", null, h("dt", null, "範囲"), h("dd", null, v.scope === "batch-v1" ? "すべての記録の閲覧" : v.scope), h("dt", null, "期限"), h("dd", null, ttlLabel(v.ttl)), h("dt", null, "無操作時"), h("dd", null, "15 分で閉じる")),
     ),
     countdown(),
     slotNote(slots, Date.now(), v.limit),
@@ -397,7 +406,9 @@ function doneStep(ctx: Ctx, v: Extract<View, { k: "done" }>): HTMLElement {
         h("dt", null, "鍵の保存"),
         h("dd", null, "このページを閉じるまで"),
         h("dt", null, "期限"),
-        h("dd", null, v.session.expiresAt ? `${absTime(v.session.expiresAt)} まで` : "—"),
+        h("dd", null, `${absTime(Math.min(v.session.expiresAt ?? Infinity, v.session.registeredAt + SESSION_MS))} まで`),
+        h("dt", null, "無操作時"),
+        h("dd", null, "15 分で閉じる"),
       ),
     ),
     h(
@@ -527,29 +538,49 @@ export function renderPairing(ctx: Ctx, main: HTMLElement): void {
   );
 }
 
-export type UnregisteredReason = "revoked" | "expired";
+export type UnregisteredReason = "revoked" | "expired" | "idle" | "limit";
 
+const UNREGISTERED: Record<UnregisteredReason, string> = {
+  revoked: "このブラウザの登録は解除されました",
+  expired: "このブラウザの登録の期限が切れました",
+  idle: "操作がなかったため、記録を閉じました",
+  limit: "登録から 12 時間たったため、記録を閉じました",
+};
+
+/** The title of the page while it shows `reason`. */
+export const unregisteredTitle = (reason: UnregisteredReason): string =>
+  reason === "idle" || reason === "limit" ? "記録を閉じました" : reason === "expired" ? "登録の期限切れ" : "登録の解除";
+
+/** Forgets a completed pairing that was not opened yet (its key was discarded). */
+export function resetPairing(): void {
+  const c = control;
+  control = null;
+  stopTicker();
+  if (c) void c.cancel();
+  view = { k: "idle" };
+}
+
+/**
+ * The key is gone: the registration was revoked or expired on the server,
+ * or the page discarded the key itself (no interaction for 15 minutes, 12
+ * hours since the registration). A calm state with one way back.
+ */
 export function renderUnregistered(ctx: Ctx, main: HTMLElement, reason: UnregisteredReason = "revoked"): void {
   replace(
     main,
     h(
       "div",
-      { class: "pair" },
+      { class: "pair solo" },
       h(
         "section",
         { class: "card ppanel pair-main" },
         h(
           "div",
-          { class: "errpanel" },
+          { class: "lockpanel" },
           icon("lock"),
-          h(
-            "div",
-            { class: "grow" },
-            h("h1", { id: "h1", tabindex: -1 }, reason === "expired" ? "このブラウザの登録の期限が切れました" : "このブラウザの登録は解除されました"),
-            h("p", null, "鍵はこのブラウザから消去しました。"),
-          ),
-          h("button", { class: "btn primary", type: "button", onclick: () => ctx.go("timeline") }, "再登録"),
+          h("div", { class: "grow" }, h("h1", { id: "h1", tabindex: -1 }, UNREGISTERED[reason]), h("p", null, "鍵はこのブラウザから消去しました。")),
         ),
+        h("div", { class: "formact" }, h("button", { class: "btn primary", type: "button", onclick: () => ctx.go("timeline") }, "もう一度登録")),
       ),
     ),
   );
