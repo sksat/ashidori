@@ -343,7 +343,7 @@ function userDetail(v: View, d: Data, u: AdminUser): HTMLElement {
       "dl",
       { class: "adm-dl" },
       h("dt", null, "使用量"),
-      h("dd", null, usage(u.storageBytes, quota), h("small", { class: "muted num" }, ` バッチ ${fmtCount(u.batchCount)}`)),
+      h("dd", null, usage(u.storageBytes, quota), h("small", { class: "muted num" }, ` ファイル ${fmtCount(u.batchCount)}`)),
       h("dt", null, "最終アクセス"),
       h("dd", null, lastSeen(u.lastSeenAt, now)),
       h("dt", null, "登録"),
@@ -648,12 +648,12 @@ function invites(v: View, d: Data): HTMLElement {
     }),
   );
 
-  const mode = d.settings.registration.mode === "open" ? "招待なしでも登録可" : "招待のみ";
+  const mode = d.settings.registration.mode === "open" ? "誰でも可能" : "招待制";
   return h(
     "div",
     { class: "adm-page" },
     linkC(v, { section: "users" }, "btn ghost sm adm-back", icon("back"), "ユーザー"),
-    h1("ユーザーを招待", h("span", { class: "chip" }, `登録の方式: ${mode}`)),
+    h1("ユーザーを招待", h("span", { class: "chip" }, `新規登録: ${mode}`)),
     h(
       "section",
       { class: "card adm-pad", "aria-label": "招待の作成" },
@@ -816,7 +816,7 @@ function srow(label: string, name: string | null, value: Node | string, pill: Pi
     h("span", { class: "adm-c adm-name" }, h("b", null, label), name ? h("small", { class: "mono muted anywhere" }, name) : null),
     h("span", { class: "adm-c num" }, value),
     h("span", { class: "adm-c" }, h("span", { class: `pill ${pill[1]}` }, pill[0])),
-    effect ? h("p", { class: `adm-effect ${pill[1]}` }, icon("alert"), effect) : null,
+    effect ? h("p", { class: `adm-effect ${pill[1]}` }, icon(pill[1] === "bad" || pill[1] === "warn" ? "alert" : "info"), effect) : null,
   );
 }
 
@@ -834,23 +834,28 @@ function settings(s: Settings): HTMLElement {
     h1("サーバの設定"),
     card("登録", "set-reg", [
       srow(
-        "登録の方式",
+        "新規登録",
         "REGISTRATION",
-        open ? "招待なしでも登録可" : "招待のみ",
+        open ? "誰でも可能" : "招待制",
         s.registration.valid ? ["正常", "ok"] : ["不正", "bad"],
-        s.registration.valid ? undefined : "値が不正なため、招待のみとして動作しています。",
+        s.registration.valid ? undefined : "値が不正なため、招待制として動作しています。",
       ),
     ]),
     card(
       "上限",
       "set-lim",
-      s.limits.map((l) =>
+      // MAX_USERS only stops registrations without an invite, so it says nothing while an invite is needed.
+      s.limits.filter((l) => l.name !== "MAX_USERS" || open || l.state === "invalid").map((l) =>
         srow(
           LIMIT_LABELS[l.name],
           l.name,
           limitValue(l.name, l.value),
           l.state === "invalid" ? ["不正", "bad"] : l.state === "default" ? ["既定値", "off"] : ["設定値", "pri"],
-          l.state === "invalid" ? "ユーザー・端末・データの新規作成を停止しています。" : undefined,
+          l.state === "invalid"
+            ? "ユーザー・端末・データの新規作成を停止しています。"
+            : l.name === "MAX_USERS"
+              ? "上限に達すると、登録には招待が必要になります。"
+              : undefined,
         ),
       ),
     ),
@@ -882,7 +887,7 @@ function settings(s: Settings): HTMLElement {
           r.name,
           r.bound ? "あり" : "なし",
           r.bound ? ["正常", "ok"] : stops ? ["未設定", "bad"] : ["未設定", "warn"],
-          stops ? "招待なしの登録を停止しています。" : undefined,
+          stops ? "招待なしでは登録できません。" : undefined,
         );
       }),
     ),
@@ -912,7 +917,7 @@ function settings(s: Settings): HTMLElement {
 
 const RL_LABELS: Record<string, string> = {
   RL_REGISTER: "端末の登録",
-  RL_ACCOUNT: "招待なしの登録",
+  RL_ACCOUNT: "招待なしの新規登録",
   RL_PAIRING: "ペアリングコードの発行",
   RL_LOOKUP: "ユーザー名の検索",
 };

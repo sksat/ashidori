@@ -140,10 +140,10 @@ export function activeBrowsers(all: AdminDevice[], now = Date.now()): Map<string
 
 export const LIMIT_LABELS: Record<Settings["limits"][number]["name"], string> = {
   USER_QUOTA_BYTES: "ユーザーごとの容量",
-  USER_MAX_BATCHES: "ユーザーごとのバッチ数",
+  USER_MAX_BATCHES: "ユーザーごとのファイル数",
   USER_MAX_DEVICES: "ユーザーごとの端末数",
   USER_MAX_SHARED_CHECKINS: "ユーザーごとの共有チェックイン数",
-  MAX_USERS: "招待なしの登録のユーザー数",
+  MAX_USERS: "ユーザー数",
   MAX_TOTAL_BYTES: "サーバ全体の容量",
 };
 
@@ -158,7 +158,7 @@ export function configProblems(s: Settings): string[] {
   const out: string[] = [];
   const invalid = s.limits.filter((l) => l.state === "invalid").map((l) => l.name);
   if (invalid.length > 0) out.push(`設定の値が不正なため、ユーザー・端末・データの新規作成を停止しています（${invalid.join("、")}）。`);
-  if (s.registration.mode === "open" && !s.selfRegistrationReady) out.push("回数制限の RL_ACCOUNT がないため、招待なしの登録を停止しています。");
+  if (s.registration.mode === "open" && !s.selfRegistrationReady) out.push("回数制限の RL_ACCOUNT が未設定のため、招待なしでは登録できません。");
   return out;
 }
 
@@ -178,7 +178,7 @@ export function attention(users: AdminUser[], s: Settings): Attention[] {
     out.push({ text: `サーバ全体の保存量が上限の ${total}% です。`, to: "settings", level: total >= 100 ? "bad" : "warn" });
   const maxUsers = limitOf(s, "MAX_USERS");
   if (s.registration.mode === "open" && maxUsers !== null && s.usage.userCount >= maxUsers)
-    out.push({ text: `ユーザーが招待なしの登録の上限（${fmtCount(maxUsers)} 人）に達しています。`, to: "settings", level: "warn" });
+    out.push({ text: `ユーザー数が上限（${fmtCount(maxUsers)} 人）に達したため、招待なしでは登録できません。`, to: "settings", level: "warn" });
   const quota = limitOf(s, "USER_QUOTA_BYTES");
   for (const u of users) {
     const p = percent(u.storageBytes, quota);
