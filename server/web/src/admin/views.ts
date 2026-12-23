@@ -74,7 +74,7 @@ export function renderView(v: View, main: HTMLElement): string | undefined {
   if (r.section === "users" && r.user) {
     const u = d.users.find((x) => x.id === r.user);
     replace(main, u ? userDetail(v, d, u) : notFound(v));
-    return u ? nameOf(u) : "利用者が見つかりません";
+    return u ? nameOf(u) : "ユーザーが見つかりません";
   }
   if (r.section === "invites") replace(main, invites(v, d));
   else if (r.section === "checkins") replace(main, checkins(v, d));
@@ -137,18 +137,18 @@ function notFound(v: View): HTMLElement {
   return h(
     "div",
     null,
-    linkC(v, { section: "users" }, "btn ghost sm adm-back", icon("back"), "利用者"),
+    linkC(v, { section: "users" }, "btn ghost sm adm-back", icon("back"), "ユーザー"),
     h(
       "div",
       { class: "empty" },
       icon("info"),
-      h("h1", { class: "adm-h1", id: "h1", tabindex: -1 }, "利用者が見つかりません"),
-      link(v, { section: "users" }, "利用者の一覧へ"),
+      h("h1", { class: "adm-h1", id: "h1", tabindex: -1 }, "ユーザーが見つかりません"),
+      link(v, { section: "users" }, "ユーザーの一覧へ"),
     ),
   );
 }
 
-// ---- 利用者 ----
+// ---- ユーザー ----
 
 function users(v: View, d: Data): HTMLElement {
   const now = d.at;
@@ -157,6 +157,7 @@ function users(v: View, d: Data): HTMLElement {
   const maxTotal = limitOf(s, "MAX_TOTAL_BYTES");
   const browsers = activeBrowsers(d.devices, now);
   const items = attention(d.users, s);
+  const pending = d.invites.filter((i) => i.status === "pending").length;
 
   const todo = h(
     "section",
@@ -193,14 +194,14 @@ function users(v: View, d: Data): HTMLElement {
       h(
         "li",
         { class: "adm-lhead", "aria-hidden": "true" },
-        h("span", null, "ユーザ名"),
+        h("span", null, "ユーザー名"),
         h("span", null, "端末"),
         h("span", null, "使用量"),
         h("span", null, "最終アクセス"),
         h("span"),
       ),
       shown.length === 0
-        ? h("li", { class: "adm-none" }, "該当する利用者はいません。")
+        ? h("li", { class: "adm-none" }, "該当するユーザーはいません。")
         : shown.map((u) => {
             const hint = legacyHint(u);
             return h(
@@ -251,7 +252,7 @@ function users(v: View, d: Data): HTMLElement {
     (
       [
         ["created", "登録順"],
-        ["name", "ユーザ名"],
+        ["name", "ユーザー名"],
         ["lastSeen", "最終アクセス"],
         ["usage", "使用量"],
       ] as const
@@ -266,14 +267,15 @@ function users(v: View, d: Data): HTMLElement {
     "div",
     { class: "adm-page" },
     h1(
-      "利用者",
+      "ユーザー",
       h(
         "p",
         { class: "adm-sum num" },
         `${fmtCount(s.usage.userCount)} 人 · 保存量 ${fmtBytes(s.usage.totalBytes)}`,
         maxTotal !== null ? ` / ${fmtBytes(maxTotal)}` : "",
       ),
-      linkC(v, { section: "invites" }, "btn primary", icon("plus"), "招待を作成"),
+      pending > 0 ? linkC(v, { section: "invites" }, "btn ghost", `未使用の招待 ${fmtCount(pending)} 件`) : null,
+      linkC(v, { section: "invites" }, "btn primary", icon("plus"), "ユーザーを招待"),
     ),
     todo,
     h(
@@ -288,7 +290,7 @@ function users(v: View, d: Data): HTMLElement {
   );
 }
 
-// ---- 利用者の詳細 ----
+// ---- ユーザーの詳細 ----
 
 function userDetail(v: View, d: Data, u: AdminUser): HTMLElement {
   const now = d.at;
@@ -308,7 +310,7 @@ function userDetail(v: View, d: Data, u: AdminUser): HTMLElement {
     });
   const pairBtn = h("button", { class: "btn tonal", type: "button", id: "pair-btn" }, icon("key"), "ペアリングコードを発行");
   pairBtn.addEventListener("click", () => issue(pairBtn, slot));
-  const nameBtn = h("button", { class: "btn ghost", type: "button", id: "name-btn" }, u.username ? "ユーザ名を変更" : "ユーザ名を設定");
+  const nameBtn = h("button", { class: "btn ghost", type: "button", id: "name-btn" }, u.username ? "ユーザー名を変更" : "ユーザー名を設定");
   nameBtn.addEventListener("click", () => void rename(v, u));
 
   const p = ui.pairing && ui.pairing.userId === u.id ? ui.pairing : null;
@@ -341,7 +343,7 @@ function userDetail(v: View, d: Data, u: AdminUser): HTMLElement {
       "dl",
       { class: "adm-dl" },
       h("dt", null, "使用量"),
-      h("dd", null, usage(u.storageBytes, quota), h("small", { class: "muted num" }, ` バッチ ${fmtCount(u.batchCount)}`)),
+      h("dd", null, usage(u.storageBytes, quota), h("small", { class: "muted num" }, ` ファイル ${fmtCount(u.batchCount)}`)),
       h("dt", null, "最終アクセス"),
       h("dd", null, lastSeen(u.lastSeenAt, now)),
       h("dt", null, "登録"),
@@ -354,14 +356,14 @@ function userDetail(v: View, d: Data, u: AdminUser): HTMLElement {
   // Danger zone at the end: stop, or resume.
   const zoneSlot = h("div", { class: "adm-slot" });
   const zoneBtn = active
-    ? h("button", { class: "btn danger", type: "button", id: "stop-btn" }, "利用者を停止")
-    : h("button", { class: "btn tonal", type: "button", id: "stop-btn" }, "利用者を再開");
+    ? h("button", { class: "btn danger", type: "button", id: "stop-btn" }, "ユーザーを停止")
+    : h("button", { class: "btn tonal", type: "button", id: "stop-btn" }, "ユーザーを再開");
   zoneBtn.addEventListener("click", () => void (active ? stop(v, u) : run(zoneBtn, "再開中", zoneSlot, () => resume(v, u))));
 
   return h(
     "div",
     { class: "adm-page" },
-    linkC(v, { section: "users" }, "btn ghost sm adm-back", icon("back"), "利用者"),
+    linkC(v, { section: "users" }, "btn ghost sm adm-back", icon("back"), "ユーザー"),
     h1(name, statusPill(u), hint ? h("span", { class: "muted anywhere" }, hint) : null),
     h("div", { class: "adm-acts" }, active ? pairBtn : null, nameBtn),
     slot,
@@ -377,7 +379,7 @@ function userDetail(v: View, d: Data, u: AdminUser): HTMLElement {
     h(
       "section",
       { class: "card adm-danger", "aria-labelledby": "zone-h" },
-      h("h2", { id: "zone-h", class: "sr-only" }, active ? "利用者の停止" : "利用者の再開"),
+      h("h2", { id: "zone-h", class: "sr-only" }, active ? "ユーザーの停止" : "ユーザーの再開"),
       h("div", { class: "zone" }, h("p", null, active ? "すべての端末で同期と閲覧ができなくなります。" : "停止中です。再開すると端末が再び同期できます。"), zoneBtn),
       zoneSlot,
     ),
@@ -490,19 +492,19 @@ async function rename(v: View, u: AdminUser): Promise<void> {
   const before = u.username;
   let after = "";
   const ok = await askValue({
-    title: before ? `${before} のユーザ名を変更` : "ユーザ名を設定",
-    label: "ユーザ名",
+    title: before ? `${before} のユーザー名を変更` : "ユーザー名を設定",
+    label: "ユーザー名",
     hint: "英小文字・数字・_ の 3〜20 文字。大文字は小文字として扱います。",
     value: before ?? "",
     check: (x) => {
       const n = normalizeUsername(x);
       if (n === null) {
         const t = x.trim();
-        if (t === "") return "ユーザ名を入力してください。";
+        if (t === "") return "ユーザー名を入力してください。";
         if (t.length < 3 || t.length > 20) return "3〜20 文字で入力してください。";
         return "使える文字は英字・数字・_ だけです。";
       }
-      return n === before ? "今のユーザ名と同じです。" : null;
+      return n === before ? "今のユーザー名と同じです。" : null;
     },
     action: before ? "変更" : "設定",
     busy: before ? "変更中" : "設定中",
@@ -513,14 +515,14 @@ async function rename(v: View, u: AdminUser): Promise<void> {
   });
   if (!ok) return;
   toast(
-    before ? `ユーザ名を ${after} に変更しました` : `ユーザ名を ${after} に設定しました`,
+    before ? `ユーザー名を ${after} に変更しました` : `ユーザー名を ${after} に設定しました`,
     before
       ? {
           label: "元に戻す",
           run: async () => {
             try {
               await api.setUsername(u.id, before);
-              toast(`ユーザ名を ${before} に戻しました`);
+              toast(`ユーザー名を ${before} に戻しました`);
             } catch {
               toast("元に戻せませんでした。詳細で変更してください。");
             }
@@ -646,11 +648,12 @@ function invites(v: View, d: Data): HTMLElement {
     }),
   );
 
-  const mode = d.settings.registration.mode === "open" ? "招待なしでも登録可" : "招待のみ";
+  const mode = d.settings.registration.mode === "open" ? "誰でも可能" : "招待制";
   return h(
     "div",
     { class: "adm-page" },
-    h1("招待", h("span", { class: "chip" }, `登録の方式: ${mode}`)),
+    linkC(v, { section: "users" }, "btn ghost sm adm-back", icon("back"), "ユーザー"),
+    h1("ユーザーを招待", h("span", { class: "chip" }, `新規登録: ${mode}`)),
     h(
       "section",
       { class: "card adm-pad", "aria-label": "招待の作成" },
@@ -665,7 +668,7 @@ function invites(v: View, d: Data): HTMLElement {
       h(
         "ul",
         { class: "adm-list adm-invites" },
-        h("li", { class: "adm-lhead", "aria-hidden": "true" }, h("span", null, "状態"), h("span", null, "作成"), h("span", null, "有効期限"), h("span", null, "利用者"), h("span")),
+        h("li", { class: "adm-lhead", "aria-hidden": "true" }, h("span", null, "状態"), h("span", null, "作成"), h("span", null, "有効期限"), h("span", null, "ユーザー"), h("span")),
         shown.length === 0 ? h("li", { class: "adm-none" }, ui.inviteFilter === "pending" ? "未使用の招待はありません。" : "招待はありません。") : null,
         shown.map((i) => {
           const [label, cls] = INVITE_STATUS[i.status];
@@ -690,7 +693,7 @@ function invites(v: View, d: Data): HTMLElement {
             h(
               "span",
               { class: "adm-c" },
-              h("span", { class: "adm-k" }, "利用者"),
+              h("span", { class: "adm-k" }, "ユーザー"),
               i.user ? link(v, { section: "users", user: i.user.id }, i.user.username ?? "未設定") : h("span", { class: "muted" }, "なし"),
             ),
             h("span", { class: "adm-c adm-act" }, action),
@@ -738,7 +741,7 @@ function checkins(v: View, d: Data): HTMLElement {
     { class: "adm-page" },
     h1("共有チェックイン"),
     h("p", { class: "muted adm-lead" }, "フォロワーに共有されたものだけを表示します。"),
-    h("div", { class: "adm-tools" }, h("label", { class: "adm-field" }, h("span", null, "利用者"), sel), h("p", { class: "adm-count", role: "status" }, `${fmtCount(shown.length)} 件`)),
+    h("div", { class: "adm-tools" }, h("label", { class: "adm-field" }, h("span", null, "ユーザー"), sel), h("p", { class: "adm-count", role: "status" }, `${fmtCount(shown.length)} 件`)),
     h("section", { class: "card", "aria-label": "共有チェックインの一覧" }, checkinList(v, d, shown, true)),
   );
 }
@@ -753,7 +756,7 @@ function checkinList(v: View, d: Data, list: SharedCheckin[], withUser: boolean)
       { class: "adm-lhead", "aria-hidden": "true" },
       h("span", null, "場所"),
       h("span", null, "コメント"),
-      withUser ? h("span", null, "利用者") : null,
+      withUser ? h("span", null, "ユーザー") : null,
       h("span", null, "日時"),
       h("span"),
     ),
@@ -776,7 +779,7 @@ function checkinList(v: View, d: Data, list: SharedCheckin[], withUser: boolean)
           ? h(
               "span",
               { class: "adm-c" },
-              h("span", { class: "adm-k" }, "利用者"),
+              h("span", { class: "adm-k" }, "ユーザー"),
               link(v, { section: "users", user: c.user.id }, c.user.username ?? "未設定"),
               c.userStatus === "active" ? null : h("span", { class: "pill bad" }, "停止中"),
             )
@@ -813,7 +816,7 @@ function srow(label: string, name: string | null, value: Node | string, pill: Pi
     h("span", { class: "adm-c adm-name" }, h("b", null, label), name ? h("small", { class: "mono muted anywhere" }, name) : null),
     h("span", { class: "adm-c num" }, value),
     h("span", { class: "adm-c" }, h("span", { class: `pill ${pill[1]}` }, pill[0])),
-    effect ? h("p", { class: `adm-effect ${pill[1]}` }, icon("alert"), effect) : null,
+    effect ? h("p", { class: `adm-effect ${pill[1]}` }, icon(pill[1] === "bad" || pill[1] === "warn" ? "alert" : "info"), effect) : null,
   );
 }
 
@@ -831,29 +834,34 @@ function settings(s: Settings): HTMLElement {
     h1("サーバの設定"),
     card("登録", "set-reg", [
       srow(
-        "登録の方式",
+        "新規登録",
         "REGISTRATION",
-        open ? "招待なしでも登録可" : "招待のみ",
+        open ? "誰でも可能" : "招待制",
         s.registration.valid ? ["正常", "ok"] : ["不正", "bad"],
-        s.registration.valid ? undefined : "値が不正なため、招待のみとして動作しています。",
+        s.registration.valid ? undefined : "値が不正なため、招待制として動作しています。",
       ),
     ]),
     card(
       "上限",
       "set-lim",
-      s.limits.map((l) =>
+      // MAX_USERS only stops registrations without an invite, so it says nothing while an invite is needed.
+      s.limits.filter((l) => l.name !== "MAX_USERS" || open || l.state === "invalid").map((l) =>
         srow(
           LIMIT_LABELS[l.name],
           l.name,
           limitValue(l.name, l.value),
           l.state === "invalid" ? ["不正", "bad"] : l.state === "default" ? ["既定値", "off"] : ["設定値", "pri"],
-          l.state === "invalid" ? "利用者・端末・データの新規作成を停止しています。" : undefined,
+          l.state === "invalid"
+            ? "ユーザー・端末・データの新規作成を停止しています。"
+            : l.name === "MAX_USERS"
+              ? "上限に達すると、登録には招待が必要になります。"
+              : undefined,
         ),
       ),
     ),
     card("利用状況", "set-use", [
       srow(
-        "利用者",
+        "ユーザー",
         null,
         `${fmtCount(s.usage.userCount)} 人${open && maxUsers !== null ? ` / ${fmtCount(maxUsers)} 人` : ""}`,
         open && maxUsers !== null && s.usage.userCount >= maxUsers ? ["上限", "warn"] : ["正常", "ok"],
@@ -879,7 +887,7 @@ function settings(s: Settings): HTMLElement {
           r.name,
           r.bound ? "あり" : "なし",
           r.bound ? ["正常", "ok"] : stops ? ["未設定", "bad"] : ["未設定", "warn"],
-          stops ? "招待なしの登録を停止しています。" : undefined,
+          stops ? "招待なしでは登録できません。" : undefined,
         );
       }),
     ),
@@ -909,7 +917,7 @@ function settings(s: Settings): HTMLElement {
 
 const RL_LABELS: Record<string, string> = {
   RL_REGISTER: "端末の登録",
-  RL_ACCOUNT: "招待なしの登録",
+  RL_ACCOUNT: "招待なしの新規登録",
   RL_PAIRING: "ペアリングコードの発行",
-  RL_LOOKUP: "ユーザ名の検索",
+  RL_LOOKUP: "ユーザー名の検索",
 };

@@ -136,7 +136,7 @@ if (c || i) {
     document.title = "新しく登録（招待）";
     $("valid").textContent = "招待の期限まで、1 回限り";
     $("manual").hidden = true;
-    $("note").textContent = "アプリで登録先を確認してから、ユーザ名を決めて登録します。";
+    $("note").textContent = "アプリで登録先を確認してから、ユーザー名を決めて登録します。";
   }
   $("open").href = "ashidori://pair?server=" + encodeURIComponent(location.origin) + "&" + key + "=" + code;
   showQr($("qr"), location.origin + "/pair#" + key + "=" + code);

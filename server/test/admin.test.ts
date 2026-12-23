@@ -181,7 +181,7 @@ describe("admin API: users", () => {
     const taken = await patch({ username: "Carol_1" });
     expect(taken.status).toBe(409);
     expect(await taken.json()).toEqual({ error: "username taken" });
-    for (const username of ["ab", "x".repeat(21), "has-dash", "ユーザ名", 3, null, ""]) {
+    for (const username of ["ab", "x".repeat(21), "has-dash", "ユーザー名", 3, null, ""]) {
       expect((await patch({ username })).status, String(username)).toBe(400);
     }
     expect((await patch({})).status).toBe(400);

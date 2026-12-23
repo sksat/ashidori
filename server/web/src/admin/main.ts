@@ -1,5 +1,5 @@
-// The admin page at /admin/ (docs/web-ui.md 管理): 利用者 (a list, then
-// each user's detail with their devices), 招待, 共有チェックイン and サーバの
+// The admin page at /admin/ (docs/web-ui.md 管理): ユーザー (a list, then
+// each user's detail with their devices, and 招待), 共有チェックイン and サーバの
 // 設定. The same tokens and components as the viewer, its theme choice, and
 // a sidebar that becomes a bottom bar on a phone. Location records are not
 // here: the admin cannot read them.
@@ -12,9 +12,9 @@ import { configProblems } from "./model";
 import { icon, tickCountdowns } from "./ui";
 import { type Data, type Route, type View, renderView } from "./views";
 
+// 招待 is a page of ユーザー (its button 「ユーザーを招待」), not a section of the menu.
 const SECTIONS: Array<[Route["section"], string, string]> = [
-  ["users", "利用者", "users"],
-  ["invites", "招待", "invite"],
+  ["users", "ユーザー", "users"],
   ["checkins", "共有チェックイン", "checkin"],
   ["settings", "サーバの設定", "settings"],
 ];
@@ -105,9 +105,10 @@ function renderTop(): void {
 
 function navLinks(cls: string): HTMLElement[] {
   return SECTIONS.map(([section, label, ic]) => {
+    const current = route.section === section || (section === "users" && route.section === "invites");
     const a = h(
       "a",
-      { class: cls, href: hrefOf({ section }), "aria-current": route.section === section ? "page" : null },
+      { class: cls, href: hrefOf({ section }), "aria-current": current ? "page" : null },
       cls === "adm-navlink" ? [icon(ic), h("span", null, label)] : [h("span", { class: "pi" }, icon(ic)), h("span", null, label)],
     );
     a.addEventListener("click", (e) => {
@@ -145,7 +146,7 @@ function renderBanner(): void {
   replace(b, bars);
 }
 
-const TITLES: Record<Route["section"], string> = { users: "利用者", invites: "招待", checkins: "共有チェックイン", settings: "サーバの設定" };
+const TITLES: Record<Route["section"], string> = { users: "ユーザー", invites: "ユーザーを招待", checkins: "共有チェックイン", settings: "サーバの設定" };
 
 function render(focus: boolean): void {
   // A re-render (a refresh, an expired code) keeps the focus on the same control.
