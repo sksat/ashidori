@@ -43,9 +43,9 @@ export function errText(e: unknown): string {
   if (e.status === null) return "サーバに接続できませんでした。接続を確かめて再試行してください。";
   if (e.signedOut) return "サインインの期限が切れました。再度サインインしてください。";
   const known: Record<string, string> = {
-    "username taken": "このユーザ名はすでに使われています。",
-    "invalid username": "ユーザ名は英小文字・数字・_ の 3〜20 文字です。",
-    "user is disabled": "停止中の利用者には発行できません。再開してから発行してください。",
+    "username taken": "このユーザー名はすでに使われています。",
+    "invalid username": "ユーザー名は英小文字・数字・_ の 3〜20 文字です。",
+    "user is disabled": "停止中のユーザーには発行できません。再開してから発行してください。",
     "invite already used": "この招待はすでに使われています。",
     "too many requests": "発行が続いたため、一時的に止めています。しばらくしてから再試行してください。",
     "server misconfigured": "サーバの設定に不備があるため、実行できません。サーバの設定を確かめてください。",

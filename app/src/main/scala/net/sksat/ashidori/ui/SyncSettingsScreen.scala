@@ -105,7 +105,7 @@ final class SyncSettingsScreen(act: MainActivity, link: Option[PairLink] = None)
         // Back to the username, with the reason next to it.
         if Registration.isLatest(attempt) then
           usernameDraft = name
-          usernameError = Some("このユーザ名はすでに使われています。別のユーザ名を入力してください")
+          usernameError = Some("このユーザー名はすでに使われています。別のユーザー名を入力してください")
         render()
       case RegistrationEvent.Paired(attempt, newAccount) =>
         render()
@@ -296,9 +296,9 @@ final class SyncSettingsScreen(act: MainActivity, link: Option[PairLink] = None)
       spacer(8),
       text("新しく登録", 15f, bold = true),
       (if invite.isDefined then caption("招待リンクから新しく登録します。登録先を確認してください。") else spacer(0)),
-      caption("ユーザ名"),
+      caption("ユーザー名"),
       name,
-      caption("英小文字・数字・_ の 3〜20 文字。ほかの利用者に表示されます。"),
+      caption("英小文字・数字・_ の 3〜20 文字。ほかのユーザーに表示されます。"),
       target(u),
       go
     )
@@ -350,7 +350,7 @@ final class SyncSettingsScreen(act: MainActivity, link: Option[PairLink] = None)
         if p.kind != "account" then s"この端末を追加（ペアリングコード ${p.code}）"
         else
           val how = if p.code.nonEmpty then "招待で新しく登録" else "新しく登録"
-          if p.username.nonEmpty then s"$how（ユーザ名 ${p.username}）" else how
+          if p.username.nonEmpty then s"$how（ユーザー名 ${p.username}）" else how
       Seq(target(p.url), caption(what))
     }
     card((head ++ detail ++ Seq(retry, cancel))*)
@@ -513,7 +513,7 @@ final class SyncSettingsScreen(act: MainActivity, link: Option[PairLink] = None)
     // The username as last seen, then as the server has it now (an admin may set or change it).
     val who = caption("")
     def showWho(name: String): Unit =
-      who.setText(if name.nonEmpty then s"ユーザ名 $name" else "ユーザ名 未設定（サーバの管理者が設定します）")
+      who.setText(if name.nonEmpty then s"ユーザー名 $name" else "ユーザー名 未設定（サーバの管理者が設定します）")
     if SyncConfig.username.nonEmpty then showWho(SyncConfig.username) else who.setVisibility(View.GONE)
     async(SyncClient(SyncConfig.serverUrl, SyncConfig.token).me()) {
       case scala.util.Success((true, name)) =>

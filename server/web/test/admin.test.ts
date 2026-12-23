@@ -154,9 +154,9 @@ describe("admin page: users", () => {
     );
     expect(items.map((a) => a.text)).toEqual([
       "サーバ全体の保存量が上限の 90% です。",
-      "利用者が招待なしの登録の上限（2 人）に達しています。",
+      "ユーザーが招待なしの登録の上限（2 人）に達しています。",
       "alice の使用量が上限の 85% です。",
-      "ユーザ名が未設定の利用者がいます（Taro）。",
+      "ユーザー名が未設定のユーザーがいます（Taro）。",
     ]);
     expect(items[2]!.to).toEqual({ user: "u1" });
   });
@@ -168,7 +168,7 @@ describe("admin page: users", () => {
       selfRegistrationReady: false,
     });
     expect(configProblems(s)).toEqual([
-      "設定の値が不正なため、利用者・端末・データの新規作成を停止しています（USER_MAX_DEVICES）。",
+      "設定の値が不正なため、ユーザー・端末・データの新規作成を停止しています（USER_MAX_DEVICES）。",
       "回数制限の RL_ACCOUNT がないため、招待なしの登録を停止しています。",
     ]);
     expect(attention([], s)[0]).toMatchObject({ to: "settings", level: "bad" });

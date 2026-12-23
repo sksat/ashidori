@@ -37,7 +37,7 @@ class RegistrationRejected(msg: String) extends RuntimeException(msg)
   * (409). Final like any refusal: the person chooses another username, which
   * is a new request with a new token.
   */
-final class UsernameTakenError(val username: String) extends RegistrationRejected(s"ユーザ名「$username」はすでに使われています")
+final class UsernameTakenError(val username: String) extends RegistrationRejected(s"ユーザー名「$username」はすでに使われています")
 
 /** What the registration screen shows: the stored request, and whether an
   * attempt to send it is in flight.
