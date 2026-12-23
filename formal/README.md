@@ -441,6 +441,7 @@ rev のない DELETE は 400 で拒まれるので、操作には含めない。
 
 - `server/test/conformance.test.ts`：実際の migration と SQL に乱数の操作列を流し、`CountersMatch`、`UnderCaps`、`UsersUnderMax`、`LatestWins`、`NoPhantom`、`AdminAbsorbing`、`StaleMeansSuperseded` を確かめ、各分岐（上限、競合、`stale`、`removed`）に到達したことも確かめる。
 - `server/test/tlc-replay.test.ts` ほか：TLC の反例（`BatchCommit_current`、`FeedResync_firstpage`、`Registration_norecheck`、`Accounts_norecheck`、`Accounts_closedrace`、`SharedCheckin_old`）を実際の関数と SQL で再現し、現行のコードでは起きないことを確かめる。`server/test/registration-race.test.ts` は `Invites` の競合（同じ要求の二重送信、一つの招待を争う二つのトークン、一つのユーザ名を争う二つの招待）を実際の D1 で再現する。
+- `server/test/quint-viewer-slots.test.ts`：Quint で書いた `formal/quint/ViewerSlots.qnt`（`tla/ViewerSlots.tla` を移したもの。上限は実装と同じ 5）から操作の列を毎回作り、実際のハンドラと D1 に流して、1 手ごとにモデルの状態と比べる。モデルか実装の片方だけを変えると失敗する。
 - `server/test/protocol-constants.test.ts`：モデルが依る定数の関係（`D ≤ G` の余裕、カーソルと seq の範囲）を確かめる。
 - `core` の `DurableMapSuite`、`PairingStoreSuite`、`RegistrationMachineSuite`、`DeviceStatusSuite`：書込み中の読出し（F1）、解除の途中のクラッシュ、F2、ローテーション（F6）、`RegistrationClient_runread` と `_unknownmark` の反例（後者は二つの経路）を実装の状態機械で確かめる。
 - `DetailLog`、`DetailMigrate`（アプリは未実装）：下の表の境界ごとに、実装に kill と I/O エラーを差し込む点を置く（まだない。実装と同時に作る）。TLC の反例（ログに出る状態の列）を、その点の列（どの境界で kill し、電源断ではどの未耐久の書き込みを戻すか）に写し、実際のファイルと SQLite で再生して、`Durability` と `NoDup` に当たる検査（全サンプルの出現回数）を行う。試作の段階から、各変異の反例が現行のコードでは起きないことを確かめる試験として残す。

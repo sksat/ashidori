@@ -33,7 +33,7 @@ needs() {
       esac ;;
     server)
       case "$1" in
-        server/* | .github/workflows/server.yml | \
+        server/* | formal/quint/* | .github/workflows/server.yml | \
         docs/protocol-constants.json | core/src/main/scala/ashidori/core/sync/DeviceStatus.scala | \
         app/src/main/assets/basemap-pin.json)
           return 0 ;;
