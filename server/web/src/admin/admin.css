@@ -84,7 +84,7 @@
 .card > .adm-list { border-top: 1px solid var(--line); }
 .adm-users { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; overflow: hidden; }
 .adm-list > li { border-top: 1px solid var(--line); }
-.adm-list > li:first-child { border-top: 0; }
+.adm-list > li:first-child, .card > .adm-list:first-child { border-top: 0; }
 .adm-lhead, .adm-users > li > a, .adm-drow, .adm-srow { display: grid; gap: 4px 16px; align-items: center; padding: 10px 16px; }
 .adm-lhead { font-size: 12px; color: var(--muted); background: var(--surface2); padding-block: 6px; }
 .adm-users .adm-lhead, .adm-users > li > a { grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1fr) 20px; }
@@ -92,10 +92,10 @@
 .adm-users > li > a:hover { background: var(--surface2); }
 .adm-users > li > a:focus-visible { outline-offset: -3px; }
 .adm-chev { color: var(--muted); }
-.adm-devs .adm-lhead, .adm-devs .adm-drow { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1fr) minmax(9.5em, auto); }
-.adm-invites .adm-lhead, .adm-invites .adm-drow { grid-template-columns: minmax(7em, .8fr) minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr) minmax(6em, auto); }
-.adm-cis .adm-lhead, .adm-cis .adm-drow { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1.2fr) minmax(0, 1fr) minmax(5em, auto); }
-.adm-cis.with-user .adm-lhead, .adm-cis.with-user .adm-drow { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1.2fr) minmax(0, .8fr) minmax(0, 1fr) minmax(5em, auto); }
+.adm-devs .adm-lhead, .adm-devs .adm-drow { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1fr) 9.5rem; }
+.adm-invites .adm-lhead, .adm-invites .adm-drow { grid-template-columns: minmax(6rem, .8fr) minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr) 6rem; }
+.adm-cis .adm-lhead, .adm-cis .adm-drow { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1.2fr) minmax(0, 1fr) 5rem; }
+.adm-cis.with-user .adm-lhead, .adm-cis.with-user .adm-drow { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1.2fr) minmax(0, .8fr) minmax(0, 1fr) 5rem; }
 .adm-settings .adm-srow { grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr) minmax(7em, auto); }
 .adm-c { min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; }
 .adm-name { gap: 4px 8px; }
@@ -117,6 +117,7 @@
 
 @media (max-width: 639px) {
   .adm-lhead { display: none !important; }
+  .adm-lhead + li { border-top: 0; }
   .adm-users > li > a, .adm-drow, .adm-srow { grid-template-columns: minmax(0, 1fr) !important; gap: 2px; padding: 12px 16px; }
   .adm-users > li > a { grid-template-columns: minmax(0, 1fr) 20px !important; }
   .adm-users > li > a > .adm-c { grid-column: 1; }
@@ -174,6 +175,7 @@
 
 /* ---- dialog & toast ---- */
 .adm-dialog .field { width: 100%; }
+.adm-dialog .hint { margin-top: 8px; }
 .adm-dlgerr:empty { display: none; }
 .adm-toastbtn { color: var(--bg); font-weight: 700; min-height: 44px; padding-inline: 10px; }
 .adm-errh { font-size: 17px; }
