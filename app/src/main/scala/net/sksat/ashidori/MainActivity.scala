@@ -406,6 +406,12 @@ class MainActivity extends AppCompatActivity:
   /** 「1日の記録」 of `d`, over the current screen (from the feed, a period, places, search). */
   def openDay(d: LocalDate): Unit = push(DayScreen(this, PushedScreen.Day(d)))
 
+  /** [[openDay]] with an item of its list selected (`key`: [[DayItem.key]]):
+    * the sheet half raised, so that the item and what can be done with it show.
+    */
+  def openDay(d: LocalDate, key: String): Unit =
+    push(DayScreen(this, PushedScreen.Day(d, SheetHeight.Half, Some(key))))
+
   /** Sheets put away while a day opened from them is shown, by the screen
     * they are over, with what to do when they are back.
     */

@@ -109,6 +109,10 @@ object Settings:
   /** Sets the mode; the main process's L follows at its next check (Storage.reserve). */
   def mode_=(m: LoggingMode): Unit = prefs.edit().putString("mode", m.key).apply()
 
+  /** 古い順 / 新しい順 of the stays and trips within a day. */
+  def rowOrder: RowOrder = RowOrder.fromKey(prefs.getString("rowOrder", null))
+  def rowOrder_=(o: RowOrder): Unit = prefs.edit().putString("rowOrder", o.key).apply()
+
   /** First-run onboarding finished. */
   def onboarded: Boolean = prefs.getBoolean("onboarded", false)
   def onboarded_=(b: Boolean): Unit = prefs.edit().putBoolean("onboarded", b).apply()

@@ -85,9 +85,11 @@ final class RouteSketchView(c: Context, legs: Seq[(Seq[LatLng], Int)], stays: Se
       dot.setColor(Ui.color(Ui.attr.surface))
       canvas.drawCircle(x, y, Ui.dp(2).toFloat, dot)
 
-/** タイムライン: everything newest first, scrolling back without end.
-  * 日 is one continuous rail of stays and trips with date headings; 週 and 月
-  * show one card per period. Tapping opens the day (「1日の記録」) or the period.
+/** タイムライン: the newest day, week or month first, scrolling back without
+  * end, to find a record. 日 has each day's stays and trips on a rail under a
+  * date heading; 週 and 月 show one card per period. Tapping opens the day
+  * (「1日の記録」, with the tapped item selected) or the period; nothing is
+  * edited here.
   */
 final class FeedScreen(act: MainActivity, saved: android.os.Bundle = null) extends Screen:
   private given Ctx = act
@@ -108,6 +110,10 @@ final class FeedScreen(act: MainActivity, saved: android.os.Bundle = null) exten
     b.setId(View.generateViewId())
     b.setText(sp.label)
     b.setLayoutParams(weighted())
+    // Room for what is beside it.
+    b.setMinWidth(0)
+    b.setMinimumWidth(0)
+    b.setPadding(dp(4), b.getPaddingTop, dp(4), b.getPaddingBottom)
     toggle.addView(b)
     sp -> b
   }.toMap
@@ -127,7 +133,7 @@ final class FeedScreen(act: MainActivity, saved: android.os.Bundle = null) exten
   private val footer = padded(caption("読み込み中…"), 16, 16)
   private val scroller =
     val s = androidx.core.widget.NestedScrollView(act)
-    s.addView(vbox(items, footer, spacer(88)))
+    s.addView(vbox(items, footer, spacer(24)))
     s.setOnScrollChangeListener((v: androidx.core.widget.NestedScrollView, _, y, _, _) =>
       if y + v.getHeight > items.getHeight - dp(1200) then loadMore()
     )
@@ -135,24 +141,27 @@ final class FeedScreen(act: MainActivity, saved: android.os.Bundle = null) exten
     // The user scrolling first ends a pending restore.
     s.setOnTouchListener((_, e) => { if e.getActionMasked == android.view.MotionEvent.ACTION_DOWN then restoreTarget = None; false })
     s
-  /** Search the history ("when did I go to …"), at thumb reach. */
-  private val searchFab =
-    val f = com.google.android.material.floatingactionbutton.FloatingActionButton(act)
-    f.setImageResource(R.drawable.ic_search)
-    f.setContentDescription("記録を探す")
-    f.setBackgroundTintList(android.content.res.ColorStateList.valueOf(color(attr.secondaryContainer)))
-    f.setImageTintList(android.content.res.ColorStateList.valueOf(color(attr.onSecondaryContainer)))
-    f.setOnClickListener(_ => act.openSearch())
-    f
+  /** 古い順 / 新しい順 within each day; a week or a month has no such list. */
+  private val order = DayParts.OrderButton(act, () => reorder())
+  order.setLayoutParams(LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)))
+  private def showOrder(): Unit =
+    order.refresh()
+    order.setVisibility(if unit == Span.Day then View.VISIBLE else View.INVISIBLE)
 
   lazy val view: View =
-    val content = vbox(padded(toggle, 16, 8), padded(vbox(backToToday), 16, 0), scroller)
-    val lp = android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-      Gravity.BOTTOM | Gravity.END)
-    lp.setMargins(0, 0, dp(16), dp(16))
-    val f = frame(content)
-    f.addView(searchFab, lp)
-    f
+    val buttons = hbox(order,
+      iconButton(R.drawable.ic_calendar, "日付を選択")(DayParts.pickDay(act, LocalDate.now(AshidoriApp.zone), act.openDay(_))),
+      iconButton(R.drawable.ic_search, "記録を探す")(act.openSearch()))
+    buttons.setGravity(Gravity.CENTER_VERTICAL | Gravity.END)
+    // One line; two where large text leaves the switch too little of it.
+    val cfg = act.getResources.getConfiguration
+    val top =
+      if cfg.screenWidthDp / cfg.fontScale >= 300 then
+        toggle.setLayoutParams(weighted())
+        hbox(toggle, buttons)
+      else vbox(toggle, buttons)
+    top.setPadding(dp(16), dp(8), dp(8), dp(8))
+    vbox(top, scroller)
 
   /** Start of the next period to load (going back in time). */
   private var cursor: LocalDate = LocalDate.MIN
@@ -172,28 +181,23 @@ final class FeedScreen(act: MainActivity, saved: android.os.Bundle = null) exten
   private val looks = scala.collection.mutable.Map.empty[LocalDate, Any]
   /** The record's [[TimelineRepo.revision]] the whole feed was drawn from. */
   private var drawnRevision = TimelineRepo.revision
-  private lazy val rows = DayRows(act, tl => refreshDay(tl.date))
-  /** Show 日 starting from this day instead of today (from the map). */
-  private var startAt: Option[LocalDate] = None
-  private val backToToday =
-    val b = outlined("今日へ") { startAt = None; restoreTarget = None; reload() }
-    b.setVisibility(View.GONE)
-    b
+  private lazy val rows = DayRows(act, _ => (), open = Some((tl, it) => act.openDay(tl.date, it.key)))
+  /** Each shown day's rows, all in [[drawnOrder]]. */
+  private val rails = scala.collection.mutable.Map.empty[LocalDate, LinearLayout]
+  private var drawnOrder = Settings.rowOrder
 
   /** The day the feed was loaded on: "今日" and "昨日" depend on it. */
   private var loadedOn: Option[LocalDate] = None
 
-  // Recreated after the process was killed: the day 日 started from (opened
-  // from the map) and where it was scrolled to. The position is applied
-  // only once that content has loaded down to it ([[continueRestore]]).
+  // Recreated after the process was killed: where it was scrolled to. The
+  // position is applied only once the content has loaded down to it
+  // ([[continueRestore]]).
   private var restoreTarget: Option[Int] = None
   for b <- Option(saved) do
-    startAt = Option(b.getString(FeedScreen.KeyStartAt)).map(LocalDate.parse).filter(_ => unit == Span.Day)
     restoreTarget = Some(b.getInt(FeedScreen.KeyScroll, 0)).filter(_ > 0)
 
-  /** Start day and scroll position, for a recreated activity. */
+  /** The scroll position, for a recreated activity. */
   def saveState(out: android.os.Bundle): Unit =
-    startAt.foreach(d => out.putString(FeedScreen.KeyStartAt, d.toString))
     val y = restoreTarget.getOrElse(scroller.getScrollY)
     if y > 0 then out.putInt(FeedScreen.KeyScroll, y)
 
@@ -221,11 +225,11 @@ final class FeedScreen(act: MainActivity, saved: android.os.Bundle = null) exten
     // Day maps start again (held while the feed was away).
     DayMap.release()
     val today = LocalDate.now(AshidoriApp.zone)
-    // Coming back keeps where the user was (scroll, 日 / 週 / 月, the day
-    // opened from the map). Only a new day, or a jump asked for, starts over.
+    // Coming back keeps where the user was (scroll, 日 / 週 / 月). Only a
+    // new day starts over.
     // The first load keeps a position restored after the app was recreated.
     if loadedOn.isEmpty then reload()
-    else if cursor == LocalDate.MIN || !loadedOn.contains(today) then
+    else if !loadedOn.contains(today) then
       restoreTarget = None
       reload()
     // After a while, today's records grew: redraw just today, or the
@@ -234,6 +238,9 @@ final class FeedScreen(act: MainActivity, saved: android.os.Bundle = null) exten
       loadedAt = System.currentTimeMillis()
       if unit == Span.Day then { if dayBoxes.contains(today) then refreshDay(today) }
       else refreshPeriod(unit.range(today)._1)
+    // The order may have been switched on 「1日の記録」.
+    order.refresh()
+    reorder()
     // Something was edited on another screen (「1日の記録」 opened from here).
     if drawnRevision != TimelineRepo.revision then catchUp()
 
@@ -253,13 +260,14 @@ final class FeedScreen(act: MainActivity, saved: android.os.Bundle = null) exten
     done = false
     loading = false
     dayBoxes.clear()
+    rails.clear()
+    drawnOrder = Settings.rowOrder
+    showOrder()
     looks.clear()
     drawnRevision = TimelineRepo.revision
     periodBoxes.clear()
     if act.showing(this) then DayMap.release()
-    if unit != Span.Day then startAt = None
-    backToToday.setVisibility(if startAt.isDefined then View.VISIBLE else View.GONE)
-    cursor = startAt.getOrElse(unit.range(LocalDate.now(AshidoriApp.zone))._1)
+    cursor = unit.range(LocalDate.now(AshidoriApp.zone))._1
     loadedAt = System.currentTimeMillis()
     loadedOn = Some(LocalDate.now(AshidoriApp.zone))
     scroller.scrollTo(0, 0)
@@ -334,13 +342,22 @@ final class FeedScreen(act: MainActivity, saved: android.os.Bundle = null) exten
       m.setContentDescription("この日の地図。タップで1日の記録を開く")
       box.addView(m)
     }
-    // Newest first, like the rest of the feed.
-    val rs = rows.rows(tl, newestFirst = true)
-    rs.foreach(box.addView)
+    val rs = rows.rows(tl, drawnOrder)
+    val rail = vbox(rs*)
+    rails(tl.date) = rail
+    box.addView(rail)
     if rs.isEmpty then
       // Today tells the recorder's state; a past day only that nothing was recorded.
       box.addView(padded(caption(
         if tl.date != today then "記録なし" else if LoggerState.running then "記録中・データなし" else "記録停止中"), 52, 8))
+
+  /** The shown days in the order chosen now, in place: a day is as high as
+    * before, so the scroll position stays.
+    */
+  private def reorder(): Unit =
+    if drawnOrder != Settings.rowOrder then
+      drawnOrder = Settings.rowOrder
+      rails.values.foreach(rows.reverse)
 
   /** Redraws the shown card of the period starting `a` (週 / 月) in place. */
   private def refreshPeriod(a: LocalDate): Unit =
@@ -399,7 +416,7 @@ final class FeedScreen(act: MainActivity, saved: android.os.Bundle = null) exten
         }
     next(boxes.toList.sortBy((_, v) => math.max(v.getTop - y, y - v.getBottom)).map(_._1))
 
-  /** After an edit (place name, mode), rebuild just that day. */
+  /** Rebuilds just that day. */
   private def refreshDay(d: LocalDate): Unit =
     val gen = generation
     AshidoriApp.io.execute { () =>
@@ -525,5 +542,4 @@ final class FeedScreen(act: MainActivity, saved: android.os.Bundle = null) exten
     box
 
 object FeedScreen:
-  private val KeyStartAt = "feed.startAt"
   private val KeyScroll = "feed.scroll"
