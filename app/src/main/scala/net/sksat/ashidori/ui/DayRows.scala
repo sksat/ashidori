@@ -101,9 +101,11 @@ final class RailIcon(c: Context, item: DayItem, emoji: String, first: Boolean, l
   * Tapping an item selects it (`onSelect`, e.g. the map highlights it) and
   * shows what can be done under it: 編集 and 場所を見る. Edits apply at once
   * and can be taken back from the snackbar; `onChanged` redraws the day.
-  * Used by 「1日の記録」 and the タイムライン feed.
+  * With `open` (the タイムライン feed) the rows are only to look at: tapping
+  * one opens it elsewhere, nothing is selected or edited here.
   */
-final class DayRows(act: MainActivity, onChanged: DayTimeline => Unit, onSelect: Option[DayItem] => Unit = _ => ()):
+final class DayRows(act: MainActivity, onChanged: DayTimeline => Unit, onSelect: Option[DayItem] => Unit = _ => (),
+                    open: Option[(DayTimeline, DayItem) => Unit] = None):
   private given Ctx = act
   private val timeFmt = DateTimeFormatter.ofPattern("H:mm")
   private def time(t: Long) = Instant.ofEpochMilli(t).atZone(AshidoriApp.zone).format(timeFmt)
@@ -126,18 +128,28 @@ final class DayRows(act: MainActivity, onChanged: DayTimeline => Unit, onSelect:
     selected.flatMap(shown.get).foreach(_.setSelected(false))
     selected = None
 
-  /** Rows for a day, in time order or newest first. */
-  def rows(tl: DayTimeline, newestFirst: Boolean = false): Seq[View] =
+  /** Rows for a day. */
+  def rows(tl: DayTimeline, order: RowOrder): Seq[View] =
     val items = DayItem.of(tl)
     val views = items.zipWithIndex.map { (it, i) =>
       val v = ItemView(it, tl, firstOfDay = i == 0, lastOfDay = i == items.size - 1, items.size)
-      shown(it.key) = v
+      if open.isEmpty then shown(it.key) = v
       v
     }
-    val ordered = if newestFirst then views.reverse else views
-    // The rail starts and ends at the icons of the outer items.
-    ordered.zipWithIndex.foreach((v, i) => v.setRail(i == 0, i == ordered.size - 1))
+    val ordered = order.arrange(views)
+    connect(ordered)
     ordered
+
+  /** The rail starts and ends at the icons of the outer items. */
+  private def connect(ordered: Seq[ItemView]): Unit =
+    ordered.zipWithIndex.foreach((v, i) => v.setRail(i == 0, i == ordered.size - 1))
+
+  /** Turns the rows in `box` (all of one day) around in place. */
+  def reverse(box: LinearLayout): Unit =
+    val turned = (0 until box.getChildCount).map(box.getChildAt).collect { case v: ItemView => v }.reverse
+    box.removeAllViews()
+    connect(turned)
+    turned.foreach(box.addView)
 
   private def changed(tl: DayTimeline): Unit =
     TimelineRepo.invalidate()
@@ -188,7 +200,7 @@ final class DayRows(act: MainActivity, onChanged: DayTimeline => Unit, onSelect:
     addView(body)
     setPadding(dp(8), 0, dp(8), 0)
     ripple(this)
-    setOnClickListener(_ => select(it))
+    setOnClickListener(_ => open.fold(select(it))(_(tl, it)))
     setContentDescription(describe)
     a11yRole(this, classOf[android.widget.Button])
     if selected.contains(it.key) then setSelected(true)
@@ -235,13 +247,12 @@ final class DayRows(act: MainActivity, onChanged: DayTimeline => Unit, onSelect:
         second.setText(if detail.nonEmpty then detail else fmtDuration(v.durationMs))
         if detail.nonEmpty && !third.getText.toString.startsWith("出発") && !third.getText.toString.startsWith("到着") then
           third.setText(s"${third.getText}・${fmtDuration(v.durationMs)}")
-        place.foreach { p =>
+        for p <- place if open.isEmpty do
           suggestion.foreach { s =>
             actions.addView(actionChip(s"「$s」にする")(Edits.updatePlace(act, p.id, PlaceEdit.rename(p, s), Edits.renameMessage(s), () => changed(tl))))
           }
           actions.addView(actionChip("✎ 編集", "滞在先を選択")(act.push(VenuePicker(act, v, () => changed(tl)))))
           actions.addView(actionChip("場所を見る")(PlaceSheet(act, p, Some(v), () => changed(tl)).show()))
-        }
         (stayEmoji(place), s"$name、${third.getText}")
       case DayItem.Move(_, l) =>
         val corrected = if l.corrected then " ✎" else ""
@@ -249,7 +260,7 @@ final class DayRows(act: MainActivity, onChanged: DayTimeline => Unit, onSelect:
         // Rough legs (GNSS gaps, poor fixes): "約" on the distance; the map draws them faded.
         second.setText(s"${if l.isUncertain then "約" else ""}${fmtDistance(l.distanceM)} · ${fmtDuration(l.durationMs)}" +
           (if l.steps > 0 then f" · ${l.steps}%,d歩" else ""))
-        actions.addView(actionChip("✎ 編集", "移動手段を変更") {
+        if open.isEmpty then actions.addView(actionChip("✎ 編集", "移動手段を変更") {
           if modes.getChildCount == 0 then buildModes(l)
           modes.setVisibility(if modes.getVisibility == View.VISIBLE then View.GONE else View.VISIBLE)
         })

@@ -33,14 +33,21 @@ final class DayScreen(act: MainActivity, from: PushedScreen.Day) extends Screen:
   private val track = DayTrack(act, map, () => edited())
   private lazy val rows = DayRows(act, _ => edited(), it => { view.post(() => showOnMap(it)); venueCard.refresh() })
 
-  private val header = DayParts.DateHeader(act, shift, () => pickDay())
+  private val header = DayParts.DateHeader(act, shift, () => DayParts.pickDay(act, date, go))
   override val bar: Option[View] = Some(header)
   private val summary = DayParts.SummaryRow(act)
+  private val order = DayParts.OrderButton(act, () => reorder())
+  /** The totals scroll sideways beside the order of the list. */
+  private val summaryRow =
+    summary.setLayoutParams(LinearLayout.LayoutParams(0, dp(40), 1f))
+    order.setLayoutParams(LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(40)))
+    hbox(summary, order)
   private val list = vbox()
+  // Fully raised, the sheet's end lies below the screen by its offset.
+  private val end = spacer(DayScreen.TopStripDp + 24)
   private val scroller =
     val s = androidx.core.widget.NestedScrollView(act)
-    // Fully raised, the sheet's end lies below the screen by its offset.
-    s.addView(vbox(list, spacer(DayScreen.TopStripDp + 24)))
+    s.addView(vbox(list, end))
     s.setLayoutParams(LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
     // A sideways fling on the list moves a day.
     val detector = GestureDetector(act, new GestureDetector.SimpleOnGestureListener:
@@ -53,7 +60,7 @@ final class DayScreen(act: MainActivity, from: PushedScreen.Day) extends Screen:
   private val behavior = BottomSheetBehavior[LinearLayout]()
   private val handle = DayParts.dragHandle(act, Some(() => behavior))
   private val sheet =
-    val v = vbox(handle, summary, scroller)
+    val v = vbox(handle, summaryRow, scroller)
     v.setBackground(MapSheet.background)
     v.setElevation(dp(6).toFloat)
     v
@@ -93,9 +100,11 @@ final class DayScreen(act: MainActivity, from: PushedScreen.Day) extends Screen:
     c.addOnLayoutChangeListener((_, _, _, _, _, _, _, _, _) => covered())
     sheet.addOnLayoutChangeListener((_, _, _, _, _, _, _, _, _) => settleLowered())
     scroller.setOnScrollChangeListener((_: androidx.core.widget.NestedScrollView, _, _, _, _) => settleLowered())
+    c.addOnLayoutChangeListener((_, _, _, _, _, _, _, _, _) => roomBelow(behavior.getState))
     behavior.addBottomSheetCallback(new BottomSheetBehavior.BottomSheetCallback:
       override def onStateChanged(v: View, state: Int): Unit =
         covered()
+        roomBelow(state)
         settleLowered()
       // The sheet moved: what of the map is covered changed.
       override def onSlide(v: View, offset: Float): Unit = map.overlaysChanged()
@@ -116,6 +125,19 @@ final class DayScreen(act: MainActivity, from: PushedScreen.Day) extends Screen:
     androidx.core.view.ViewCompat.setAccessibilityPaneTitle(f, title)
     f
 
+  /** Half raised, the lower part of the list lies below the screen: as much
+    * room after it, so that its last items can be scrolled into sight too.
+    */
+  private def roomBelow(state: Int): Unit =
+    import BottomSheetBehavior.{STATE_COLLAPSED, STATE_EXPANDED, STATE_HALF_EXPANDED}
+    if state == STATE_HALF_EXPANDED || state == STATE_EXPANDED || state == STATE_COLLAPSED then
+      val below = if state == STATE_HALF_EXPANDED then math.max(0, coord.getHeight / 2 - behavior.getExpandedOffset) else 0
+      val h = dp(DayScreen.TopStripDp + 24) + below
+      val lp = end.getLayoutParams
+      if lp.height != h then
+        lp.height = h
+        end.post(() => end.requestLayout())
+
   /** Lowered, the sheet shows the totals and one whole row: the list at the
     * top of that row, and the sheet as high as it ([[LoweredSheet]]).
     */
@@ -126,7 +148,7 @@ final class DayScreen(act: MainActivity, from: PushedScreen.Day) extends Screen:
       val maxScroll = math.max(0, scroller.getChildAt(0).getHeight - scroller.getHeight)
       val selected = rows.selection.flatMap(rows.viewOf).map(list.indexOfChild).filter(_ >= 0)
       for s <- LoweredSheet.of(views.map(v => (v.getTop, v.getHeight)), scroller.getScrollY, maxScroll, selected) do
-        val peek = handle.getHeight + summary.getHeight + views(s.row).getHeight
+        val peek = handle.getHeight + summaryRow.getHeight + views(s.row).getHeight
         val half = coord.getHeight / 2
         if peek < half then
           if peek != behavior.getPeekHeight then sheet.post(() => behavior.setPeekHeight(peek))
@@ -144,6 +166,7 @@ final class DayScreen(act: MainActivity, from: PushedScreen.Day) extends Screen:
       if behavior.getState == BottomSheetBehavior.STATE_EXPANDED then
         behavior.setState(BottomSheetBehavior.STATE_HALF_EXPANDED)
         map.bottomInset = (coord.getHeight * 0.5).toInt
+        roomBelow(BottomSheetBehavior.STATE_HALF_EXPANDED)
         // Keep the tapped item (and its actions) in the lowered sheet's sight.
         rows.viewOf(it.key).foreach(v => scroller.postDelayed(() => scroller.smoothScrollTo(0, math.max(0, v.getTop - dp(8))), 300))
       highlight(it, fit = true)
@@ -199,34 +222,11 @@ final class DayScreen(act: MainActivity, from: PushedScreen.Day) extends Screen:
       date = d
       venueCard.hide()
       rows.clearSelection()
+      toReveal = None
       map.clearHighlight()
       summary.clear()
       scroller.scrollTo(0, 0)
     load()
-
-  /** The calendar: dots on days with a record, grey where only part of the day was. */
-  private def pickDay(): Unit =
-    val zone = AshidoriApp.zone
-    // Read once per calendar, on the I/O thread: the first and last fix of
-    // the whole record and the lifecycle log.
-    lazy val firstFix = AshidoriApp.db.firstDataDateCached.map(_.atStartOfDay(zone).toInstant.toEpochMilli)
-    lazy val lastFix = AshidoriApp.db.lastFix().map(_.time)
-    lazy val events = net.sksat.ashidori.LifeLog.read()
-    def status(d: LocalDate): DayParts.Recorded =
-      val tl = TimelineRepo.day(d)
-      val dayStart = d.atStartOfDay(zone).toInstant.toEpochMilli
-      val dayEnd = d.plusDays(1).atStartOfDay(zone).toInstant.toEpochMilli
-      def silent =
-        val cause = RecordingGaps.explain(Seq((dayStart, dayEnd)), events).headOption.map(_.cause)
-        Stats.silentDay(dayStart, dayEnd, firstFix, lastFix, cause)
-      // All 記録なし (the phone off across the day, however long): not a silent nothing.
-      if tl.onlyUnrecorded then DayParts.Recorded.Partial
-      else if tl.segments.isEmpty then (if silent then DayParts.Recorded.Partial else DayParts.Recorded.None)
-      else
-        val from = d.atStartOfDay(zone).toInstant.toEpochMilli
-        val to = math.min(d.plusDays(1).atStartOfDay(zone).toInstant.toEpochMilli, System.currentTimeMillis())
-        if Stats.partial(tl.segments, from, to) then DayParts.Recorded.Partial else DayParts.Recorded.Full
-    DayParts.Calendar(act, date, AshidoriApp.db.firstDataDateCached, status, go).show()
 
   private def load(): Unit =
     val d = date
@@ -240,18 +240,46 @@ final class DayScreen(act: MainActivity, from: PushedScreen.Day) extends Screen:
     val fit = !fitted.contains(tl.date)
     fitted = Some(tl.date)
     summary.show(tl.summary)
-    val items = track.show(tl, fit)
     // The selection survives a refresh (today, after an edit) while its item is there.
-    rows.selection.flatMap(k => items.find(_.key == k)) match
-      // The camera stays: only the highlight is drawn again.
-      case Some(it) => if !fit then highlight(it, fit = false)
+    val selected = rows.selection.flatMap(k => DayItem.of(tl).find(_.key == k))
+    val items = track.show(tl, fit && selected.isEmpty)
+    selected match
+      // The camera stays, only the highlight is drawn again; a day opened
+      // with an item selected goes to that item.
+      case Some(it) => highlight(it, fit)
       case None     => rows.clearSelection()
 
-    list.removeAllViews()
-    if items.isEmpty then list.addView(DayParts.emptyDay(act, tl.date))
-    else rows.rows(tl).foreach(list.addView)
+    if fit then toReveal = selected.map(_.key)
+    fillList(tl)
     // The stays and the selection may have changed.
     venueCard.refresh()
+
+  private def fillList(tl: DayTimeline): Unit =
+    list.removeAllViews()
+    val views = rows.rows(tl, Settings.rowOrder)
+    order.refresh()
+    // An order needs something to order.
+    order.setVisibility(if views.sizeIs > 1 then View.VISIBLE else View.GONE)
+    if views.isEmpty then list.addView(DayParts.emptyDay(act, tl.date))
+    else views.foreach(list.addView)
+
+  /** The order was switched: the selected item stays in sight, else from the top. */
+  private def reorder(): Unit =
+    for tl <- track.shown if tl.date == date do
+      toReveal = rows.selection
+      fillList(tl)
+      if toReveal.isEmpty then scroller.scrollTo(0, 0)
+
+  /** An item to scroll the list to once it is laid out, with the room below
+    * it ([[roomBelow]]); kept if the list is filled again before that.
+    */
+  private var toReveal: Option[String] = None
+  scroller.getChildAt(0).addOnLayoutChangeListener((_, _, _, _, _, _, _, _, _) =>
+    if toReveal.isDefined then scroller.post { () =>
+      for v <- toReveal.flatMap(rows.viewOf) if v.getHeight > 0 && end.getHeight == end.getLayoutParams.height do
+        toReveal = None
+        scroller.scrollTo(0, math.max(0, v.getTop - dp(8)))
+    })
 
 object DayScreen:
   /** Of the map, above the fully raised sheet (dp). */

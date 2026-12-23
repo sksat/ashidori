@@ -81,6 +81,37 @@ object DayParts:
       next.setEnabled(d.isBefore(today))
       next.setAlpha(if d.isBefore(today) then 1f else 0.3f)
 
+  /** 「古い順」/「新しい順」: tapping switches the order ([[Settings.rowOrder]])
+    * and runs `changed`.
+    */
+  final class OrderButton(c: Context, changed: () => Unit) extends LinearLayout(c):
+    private given Context = c
+    private val label = oneLine(text("", 13f, bold = true, colorAttr = attr.onSurfaceVariant))
+    private val image = icon(R.drawable.ic_sort)
+    image.setLayoutParams(LinearLayout.LayoutParams(dp(18), dp(18)))
+    label.setPadding(dp(4), 0, 0, 0)
+    // As wide for either label: what is beside it stays in place.
+    label.setMinWidth(dp(4) + RowOrder.values.map(o => label.getPaint.measureText(o.label)).max.ceil.toInt)
+    setOrientation(LinearLayout.HORIZONTAL)
+    setGravity(Gravity.CENTER)
+    setPadding(dp(8), 0, dp(8), 0)
+    addView(image)
+    addView(label)
+    ripple(this)
+    a11yRole(this, classOf[android.widget.Button])
+    setOnClickListener { _ =>
+      Settings.rowOrder = Settings.rowOrder.other
+      refresh()
+      changed()
+    }
+    refresh()
+
+    /** The order may have been switched on another screen. */
+    def refresh(): Unit =
+      val o = Settings.rowOrder
+      label.setText(o.label)
+      setContentDescription(s"並び順、${o.label}")
+
   /** A pill: a colour dot (optional), then the text. */
   private def pill(label: String, dot: Option[Int], muted: Boolean = false)(using c: Context): TextView =
     val t = tabular(text(label, 13f, colorAttr = if muted then attr.onSurfaceVariant else attr.onSurface))
@@ -285,6 +316,30 @@ object DayParts:
       lp.width = w
       lp.height = h
       lp
+
+  /** The calendar: dots on days with a record, grey where only part of the day was. */
+  def pickDay(act: MainActivity, selected: LocalDate, onPick: LocalDate => Unit): Unit =
+    val zone = AshidoriApp.zone
+    // Read once per calendar, on the I/O thread: the first and last fix of
+    // the whole record and the lifecycle log.
+    lazy val firstFix = AshidoriApp.db.firstDataDateCached.map(_.atStartOfDay(zone).toInstant.toEpochMilli)
+    lazy val lastFix = AshidoriApp.db.lastFix().map(_.time)
+    lazy val events = net.sksat.ashidori.LifeLog.read()
+    def status(d: LocalDate): Recorded =
+      val tl = TimelineRepo.day(d)
+      val dayStart = d.atStartOfDay(zone).toInstant.toEpochMilli
+      val dayEnd = d.plusDays(1).atStartOfDay(zone).toInstant.toEpochMilli
+      def silent =
+        val cause = RecordingGaps.explain(Seq((dayStart, dayEnd)), events).headOption.map(_.cause)
+        Stats.silentDay(dayStart, dayEnd, firstFix, lastFix, cause)
+      // All 記録なし (the phone off across the day, however long): not a silent nothing.
+      if tl.onlyUnrecorded then Recorded.Partial
+      else if tl.segments.isEmpty then (if silent then Recorded.Partial else Recorded.None)
+      else
+        val from = d.atStartOfDay(zone).toInstant.toEpochMilli
+        val to = math.min(d.plusDays(1).atStartOfDay(zone).toInstant.toEpochMilli, System.currentTimeMillis())
+        if Stats.partial(tl.segments, from, to) then Recorded.Partial else Recorded.Full
+    Calendar(act, selected, AshidoriApp.db.firstDataDateCached, status, onPick).show()
 
   /** A day of the calendar: its number, a circle when selected, a dot under it. */
   private final class DayCell(c: Context, d: LocalDate, sel: Boolean, future: Boolean) extends View(c):
