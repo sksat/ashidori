@@ -7,7 +7,7 @@ name: server
 on:
   push:
     branches: [main]
-    paths: ["server/**", ".github/workflows/server.yml"]
+    paths: ["server/**", "formal/quint/**", ".github/workflows/server.yml"]
   pull_request:
   workflow_dispatch:
 
