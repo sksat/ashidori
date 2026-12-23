@@ -53,7 +53,7 @@ export function setPairing(p: Pairing): void {
 
 /** The steps the page lists; `narrow` is the wording at phone width. */
 export const STEPS = [
-  { wide: "アプリで「設定」›「サーバ同期」›「ブラウザでも見る」を押す", narrow: null },
+  { wide: "アプリで「設定」›「サーバ同期」›「ブラウザを登録」を押す", narrow: null },
   { wide: "「QR コードを読み取る」で右の QR コードを読み取る", narrow: "「コードを入力」で下のコードを入力する" },
   { wide: "両方に出る 4 語が同じなら、アプリで「承認」、ここで「一致する」を押す", narrow: null },
 ] as const;
@@ -214,7 +214,7 @@ function optIn(): HTMLElement {
     more.hidden = !optInOpen;
     btn.setAttribute("aria-expanded", String(optInOpen));
   });
-  return h("div", { class: "optin pair-note" }, h("b", null, "ブラウザでも見る"), h("p", null, "アプリだけで見る場合より、保護は弱くなります。", btn), more);
+  return h("div", { class: "optin pair-note" }, h("b", null, "ブラウザで見る"), h("p", null, "アプリだけで見る場合より、保護は弱くなります。", btn), more);
 }
 
 /** The three steps, with the one the user is at marked. */
@@ -285,7 +285,7 @@ export function slotNote(v: ViewerSlots | null, now: number, limited = false): H
     "div",
     { class: "capwarn", id: limited ? "pair-wait" : null, tabindex: limited ? -1 : null },
     h("p", { class: "capwarn-h" }, icon("alert"), `記録を読めるブラウザが上限（${v.max} 台）に達しています`),
-    h("p", null, "空きを作るには、アプリの「ブラウザでも見る」でほかのブラウザを終了します。期限が切れた分も空きます。"),
+    h("p", null, "空きを作るには、アプリの「ブラウザで見る」でほかのブラウザを終了します。期限が切れた分も空きます。"),
     list,
     limited ? h("p", { class: "pstate" }, icon("info"), "空きができると登録を続けます。") : null,
   );

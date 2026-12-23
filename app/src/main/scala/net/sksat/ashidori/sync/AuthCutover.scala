@@ -12,6 +12,9 @@ import ashidori.core.sync.*
   * [[BlobAuth.open]] and records here what it accepted ([[PeerStatus.pull]]).
   */
 object AuthCutover:
+  /** A sync has been running for [[LockWaitMs]]. */
+  final class SyncBusy extends java.io.IOException("a sync is still running")
+
   private lazy val store = BlobAuthStore(DurablePrefs("blobauth", legacy = Some(Set.empty)).store)
 
   /** Listing pages read to make C (1000 rows each). */
@@ -44,9 +47,9 @@ object AuthCutover:
     * a running sync, then throws.
     *
     * First downloads the other devices' status, which records which of them
-    * write ASHM. Throws [[CutoverNotReady]] (「すべての端末のアプリを更新してください」)
+    * write ASHM. Throws [[CutoverNotReady]] (naming them)
     * while a device that is neither revoked nor a viewer has not shown that,
-    * and [[CutoverUnverified]] (「切り替えの記録を確認できません。…」) while a
+    * and [[CutoverUnverified]] while a
     * C exists or may exist but none could be verified; other failures (network, storage) throw too, and it can be run again.
     * See [[Cutover.ensure]].
     */
@@ -56,7 +59,7 @@ object AuthCutover:
       try PeerStatus.pull(run)
       catch case e: Exception => Log.w("peer status before the cut-over failed", e)
       Cutover.ensure(Env(run))
-    }.getOrElse(throw java.io.IOException("同期の処理が終わっていません。しばらくしてから再度お試しください"))
+    }.getOrElse(throw SyncBusy())
 
   /** How long [[ensureCutover]] waits for a running sync. */
   private val LockWaitMs = 60_000L
@@ -104,8 +107,5 @@ object AuthCutover:
     def devices(): Vector[DeviceRow] =
       val js = run.client.devices()
       PeerStatus.saveDevices(js, run.reg)
-      js.arr.toVector.map { d =>
-        DeviceRow(d("id").str, d.obj.get("revoked").exists(_.boolOpt.contains(true)),
-          d.obj.get("kind").flatMap(_.strOpt).contains("viewer"))
-      }
+      js.arr.toVector.map(DeviceRow.fromJson)
     def enqueue(plain: Array[Byte]): CutRef = Uploader.enqueueCutover(run, plain)

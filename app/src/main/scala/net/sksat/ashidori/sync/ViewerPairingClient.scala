@@ -2,7 +2,8 @@ package net.sksat.ashidori.sync
 
 import java.nio.charset.StandardCharsets.UTF_8
 import scala.util.Try
-import ashidori.core.sync.{Crypto, ViewerPairingApi, ViewerPairing as VP}
+import net.sksat.ashidori.Log
+import ashidori.core.sync.{Crypto, CutoverNotReady, CutoverUnverified, DeviceRow, ViewerPairingApi, ViewerPairing as VP}
 import ashidori.core.sync.ViewerPairingApi.*
 
 /** The app's routes of browser pairing v1 (`/v1/viewer-pairings/…`,
@@ -73,14 +74,33 @@ object Viewers:
   * does not start. Blocking (network, [[SyncLock]]): call off the main thread.
   */
 object ViewerGate:
-  def check(): Either[String, Unit] =
+  enum Result:
+    case Ready
+    /** These devices have not synced with an app that writes ASHM. Updating
+      * the app and syncing, or revoking the device, settles each.
+      */
+    case Blocked(devices: Vector[DeviceRow])
+    /** A cut-over record may exist that this device could not verify. */
+    case Unverified
+    /** A sync was running all the while. */
+    case Busy
+    case Offline
+    case Failed
+
+  def check(): Result =
     try
       AuthCutover.ensureCutover()
-      Right(())
+      Result.Ready
     catch
-      case e: ashidori.core.sync.CutoverNotReady => Left(e.getMessage + "。")
-      case e: ashidori.core.sync.CutoverUnverified => Left(e.getMessage + "。")
-      case e: Exception => Left(s"ほかの端末の状態を確認できませんでした。時間をおいて再度お試しください（${e.getMessage}）。")
+      case e: CutoverNotReady => Result.Blocked(e.devices.toVector)
+      case _: CutoverUnverified => Result.Unverified
+      case _: AuthCutover.SyncBusy => Result.Busy
+      case e: java.io.IOException =>
+        Log.w("browser registration: network", e)
+        Result.Offline
+      case e: Exception =>
+        Log.w("browser registration: not ready", e)
+        Result.Failed
 
   /** This device's batch key (never `K` itself), for one grant. */
   def batchKey(): Array[Byte] =

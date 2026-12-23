@@ -12,11 +12,14 @@ import java.util.concurrent.Executors
 import scala.util.Try
 import net.sksat.ashidori.*
 import net.sksat.ashidori.sync.*
-import ashidori.core.sync.{ViewerApproval, ViewerFailure, ViewerQr, ViewerPairing as VP}
+import ashidori.core.sync.{DeviceRow, ViewerApproval, ViewerFailure, ViewerQr, ViewerPairing as VP}
 import ashidori.core.sync.ViewerApproval.Phase
 import Ui.*
 
-/** 「ブラウザでも見る」 in the sync settings (docs/design/browser-pairing-v1.md):
+object BrowserPairingUi:
+  private val dayFormat = DateTimeFormatter.ofPattern("yyyy/M/d")
+
+/** 「ブラウザで見る」 in the sync settings (docs/design/browser-pairing-v1.md):
   * the opt-in with its consequence, the browsers that can read now (with
   * 「終了」), and the approval: the QR code the browser shows, scanned (or
   * its code, typed) → the four words, what the browser can read and until
@@ -25,8 +28,11 @@ import Ui.*
   * The browser receives the batch key only. `sA` and the sealed grant live
   * in memory, in the [[ViewerApproval]] of the open dialog; closing the
   * dialog aborts an unfinished attempt.
+  *
+  * `onRevoked`: a device was revoked here, so the screen's list of devices
+  * is out of date.
   */
-final class BrowserPairingUi(act: MainActivity, onChanged: () => Unit):
+final class BrowserPairingUi(act: MainActivity, onChanged: () => Unit, onRevoked: () => Unit):
   private given Ctx = act
   private val net = Executors.newSingleThreadExecutor()
   private val fmt = DateTimeFormatter.ofPattern("M/d HH:mm")
@@ -37,7 +43,18 @@ final class BrowserPairingUi(act: MainActivity, onChanged: () => Unit):
       act.runOnUiThread(() => done(r))
     }
 
-  def shutdown(): Unit = net.shutdown()
+  /** The dialogs before the approval that may still be open. */
+  private var opened = Vector.empty[AlertDialog]
+
+  private def open(b: MaterialAlertDialogBuilder): AlertDialog =
+    val d = b.show()
+    opened = opened.filter(_.isShowing) :+ d
+    d
+
+  /** The screen is gone: closes those dialogs; results that arrive later are dropped. */
+  def shutdown(): Unit =
+    opened.foreach(_.dismiss())
+    net.shutdown()
 
   private def client = SyncClient(SyncConfig.serverUrl, SyncConfig.token)
 
@@ -83,7 +100,10 @@ final class BrowserPairingUi(act: MainActivity, onChanged: () => Unit):
       )
     }
 
-  /** The card: the opt-in, the active browsers, and 「ブラウザでも見る」. */
+  /** Reloads the browsers of the card shown last (the screen may be rendered again meanwhile). */
+  private var reload: () => Unit = () => ()
+
+  /** The card: the opt-in, the active browsers, and 「ブラウザを登録」. */
   def view(): View =
     val more = details()
     val moreBtn = outlined("詳しく") {
@@ -91,9 +111,10 @@ final class BrowserPairingUi(act: MainActivity, onChanged: () => Unit):
     }
     val list = vbox(caption("読み込み中…"))
     def load(): Unit = loadViewers(list, () => { load(); onChanged() })
+    reload = () => load()
     load()
     card(
-      text("ブラウザでも見る", 16f, bold = true),
+      text("ブラウザで見る", 16f, bold = true),
       hbox(
         { val t = caption("アプリだけで見る場合より、保護は弱くなります。"); t.setLayoutParams(weighted()); t },
         moreBtn,
@@ -101,7 +122,7 @@ final class BrowserPairingUi(act: MainActivity, onChanged: () => Unit):
       more,
       spacer(8),
       list,
-      button("ブラウザでも見る", tonal = true)(begin(() => { load(); onChanged() })),
+      button("ブラウザを登録", tonal = true)(begin(() => { reload(); onChanged() })),
     )
 
   // ---- the approval ----
@@ -112,14 +133,68 @@ final class BrowserPairingUi(act: MainActivity, onChanged: () => Unit):
   /** Step 1: the expiry, then the QR code the browser shows (or its code, typed). */
   private def begin(done: () => Unit): Unit =
     // Blob authentication must be in force before any browser gets the batch key.
-    val wait = MaterialAlertDialogBuilder(act).setTitle("ブラウザでも見る").setMessage("ほかの端末の状態を確認中…").setCancelable(false).show()
+    val wait = open(MaterialAlertDialogBuilder(act).setTitle("ブラウザを登録").setMessage("確認中…").setCancelable(false))
     async(ViewerGate.check()) { r =>
       wait.dismiss()
-      r.fold(e => Left(String.valueOf(e.getMessage)), identity) match
-        case Left(msg) =>
-          MaterialAlertDialogBuilder(act).setTitle("ブラウザでも見る").setMessage(msg).setPositiveButton("閉じる", null).show()
-        case Right(()) => chooseWay(done)
+      import ViewerGate.Result.*
+      if !net.isShutdown then r.getOrElse(Failed) match
+        case Ready            => chooseWay(done)
+        case Blocked(devices) => showBlocked(devices, done)
+        case Unverified       => retryable("ほかの端末から同期されるはずの情報を確認できないため、登録を始められません。\n\nほかの端末でアプリを開いて同期してから、再度お試しください。", done)
+        case Busy             => retryable("同期中のため、登録を始められませんでした。同期が終わってから、再度お試しください。", done)
+        case Offline          => retryable("サーバと通信できなかったため、登録を始められませんでした。通信状況を確認して、再度お試しください。", done)
+        case Failed           => retryable("登録を始められませんでした。時間をおいて、再度お試しください。", done)
     }
+
+  private def retryable(message: String, done: () => Unit): Unit =
+    open(MaterialAlertDialogBuilder(act)
+      .setTitle("ブラウザを登録できません")
+      .setMessage(message)
+      .setNegativeButton("閉じる", null)
+      .setPositiveButton("再試行", (_, _) => begin(done)))
+
+  private def day(ms: Long): String = Instant.ofEpochMilli(ms).atZone(AshidoriApp.zone).format(BrowserPairingUi.dayFormat)
+
+  /** The devices whose app must be updated first, each with 「登録を取り消す」
+    * for one no longer used. Nothing is revoked without the user's choice.
+    */
+  private def showBlocked(devices: Vector[DeviceRow], done: () => Unit): Unit =
+    var d: Option[AlertDialog] = None
+    val rows = devices.map { dev =>
+      val dates = (Option.when(dev.createdAt > 0)(s"登録 ${day(dev.createdAt)}") ++ dev.lastSeenAt.map(t => s"最終アクセス ${day(t)}")).toVector
+      val v = vbox(text(dev.name, 15f, bold = true))
+      dates.foreach(t => v.addView(caption(t)))
+      v.setLayoutParams(weighted())
+      val row = hbox(v, outlined("登録を取り消す")(confirmRevoke(dev, () => { d.foreach(_.dismiss()); begin(done) })))
+      row.setMinimumHeight(dp(56))
+      row
+    }
+    val content = vbox(
+      text("次の端末は、アプリが古いか、更新した後にまだ同期していません。", 14f),
+      spacer(12),
+    )
+    rows.foreach(content.addView)
+    content.addView(spacer(12))
+    content.addView(text("使っている端末は、アプリを更新して同期してください。使っていない端末は、登録を取り消してください。", 14f))
+    d = Some(open(MaterialAlertDialogBuilder(act)
+      .setTitle("ブラウザを登録できません")
+      .setView(scroll(padded(content, 24, 8)))
+      .setNegativeButton("閉じる", null)
+      .setPositiveButton("再確認", (_, _) => begin(done))))
+
+  private def confirmRevoke(dev: DeviceRow, revoked: () => Unit): Unit =
+    open(MaterialAlertDialogBuilder(act)
+      .setTitle(s"${dev.name} の登録を取り消しますか")
+      .setMessage("この端末は同期できなくなります。再び使うには、登録し直してください。")
+      .setNegativeButton("キャンセル", null)
+      .setPositiveButton("取り消す", (_, _) =>
+        async(client.request("POST", s"/v1/devices/${dev.id}/revoke", "{}".getBytes).code) { r =>
+          if net.isShutdown then ()
+          else if r.toOption.contains(200) then
+            onRevoked()
+            revoked()
+          else android.widget.Toast.makeText(act, "登録を取り消せませんでした。再度お試しください。", android.widget.Toast.LENGTH_LONG).show()
+        }))
 
   /** The expiry, and how to take the browser's attempt: 「QR コードを読み取る」
     * (primary) or 「コードを入力」 (for a phone that cannot scan).
@@ -154,7 +229,7 @@ final class BrowserPairingUi(act: MainActivity, onChanged: () => Unit):
       typed,
     )
     d = Some(MaterialAlertDialogBuilder(act)
-      .setTitle("ブラウザでも見る")
+      .setTitle("ブラウザを登録")
       .setView(scroll(padded(content, 24, 8)))
       .setNegativeButton("キャンセル", null)
       .show())
@@ -165,7 +240,7 @@ final class BrowserPairingUi(act: MainActivity, onChanged: () => Unit):
     else
       val host = Try(java.net.URI(qr.server).getHost).toOption.flatMap(Option(_)).getOrElse(qr.server)
       MaterialAlertDialogBuilder(act)
-        .setTitle("ブラウザでも見る")
+        .setTitle("ブラウザを登録")
         .setMessage(s"この QR コードは $host のページのもので、同期しているサーバのものではありません。同期しているサーバのページで表示した QR コードを読み取ってください。")
         .setPositiveButton("閉じる", null)
         .show()
@@ -183,7 +258,7 @@ final class BrowserPairingUi(act: MainActivity, onChanged: () => Unit):
           err,
         )
         val d = MaterialAlertDialogBuilder(act)
-          .setTitle("ブラウザでも見る")
+          .setTitle("ブラウザを登録")
           .setView(padded(content, 24, 8))
           .setNegativeButton("キャンセル", null)
           .setPositiveButton("次へ", null)
@@ -211,7 +286,7 @@ final class BrowserPairingUi(act: MainActivity, onChanged: () => Unit):
     val body = vbox()
     val timer = caption("")
     val d = MaterialAlertDialogBuilder(act)
-      .setTitle("ブラウザでも見る")
+      .setTitle("ブラウザを登録")
       .setView(scroll(padded(vbox(body, spacer(8), timer), 24, 8)))
       .setCancelable(false)
       .create()
