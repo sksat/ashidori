@@ -603,8 +603,19 @@ function markHover(g: string | null): void {
   document.querySelectorAll<HTMLElement>("#tl-list [data-g]").forEach((el) => el.classList.toggle("hov", g !== null && inGroup(g, el.dataset.g!)));
 }
 
-export function disposeTimeline(): void {
+/**
+ * Leaves the timeline. The map is kept for the way back, except when the
+ * registration ended (`forget`): what it drew is decrypted data and goes
+ * with the key.
+ */
+export function disposeTimeline(forget = false): void {
   sheet?.destroy();
   sheet = null;
+  if (forget) {
+    panel?.destroy();
+    panel = null;
+    listSig = "";
+    mapSig = "";
+  }
   document.getElementById("main")?.classList.remove("fill");
 }

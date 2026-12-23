@@ -412,6 +412,11 @@ export class MapPanel {
     this.closePicker();
     this.renderer?.destroy();
     this.renderer = null;
+    // A base map still loading may hold this panel for a while: not its content.
+    this.content = EMPTY;
+    this.hovered = null;
+    this.events = null;
+    replace(this.legend);
   }
 }
 
