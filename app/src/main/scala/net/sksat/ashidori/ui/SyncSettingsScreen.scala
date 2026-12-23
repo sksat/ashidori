@@ -42,8 +42,8 @@ final class SyncSettingsScreen(act: MainActivity, link: Option[PairLink] = None)
   private given Ctx = act
   override val title = "サーバ同期"
   private val net = Executors.newSingleThreadExecutor()
-  /** 「ブラウザでも見る」: the opt-in, the browsers that can read, and the approval. */
-  private lazy val browsers = BrowserPairingUi(act, () => ())
+  /** 「ブラウザで見る」: the opt-in, the browsers that can read, and the approval. */
+  private lazy val browsers = BrowserPairingUi(act, () => (), () => render())
   private val fmt = DateTimeFormatter.ofPattern("M/d HH:mm")
   private val body = vbox()
   val view: View = scroll(body)

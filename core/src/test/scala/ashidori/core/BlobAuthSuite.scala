@@ -406,12 +406,33 @@ class BlobAuthSuite extends munit.FunSuite:
     s.put(devB, "status", 0, ash1(devB, "status", 0))
     val app = App(devA, s)
     val e = intercept[CutoverNotReady](Cutover.ensure(app))
-    assertEquals(e.devices, Seq(devB))
-    assertEquals(e.getMessage, "すべての端末のアプリを更新してください")
+    assertEquals(e.devices.map(_.id), Seq(devB))
     assert(!app.state.required)
     assert(s.rows.forall(_.stream != CutoverRecord.Stream))
     app.devs = Vector(DeviceRow(devA, false, false), DeviceRow(devB, true, false), DeviceRow("viewer1", false, true))
     assert(Cutover.ensure(app).deviceId == devA)
+  }
+
+  test("ensureCutover names the devices that block; revoking the last of them lets it through") {
+    val s = Server()
+    val app = App(devA, s)
+    val old = DeviceRow(devB, false, false, "Pixel 6", 1000L, Some(2000L))
+    val unsynced = DeviceRow("devC", false, false, "Tablet", 3000L, None)
+    app.devs = Vector(DeviceRow(devA, false, false), old, unsynced)
+    assertEquals(intercept[CutoverNotReady](Cutover.ensure(app)).devices, Seq(old, unsynced))
+    app.devs = Vector(DeviceRow(devA, false, false), old.copy(revoked = true), unsynced)
+    assertEquals(intercept[CutoverNotReady](Cutover.ensure(app)).devices, Seq(unsynced))
+    app.devs = app.devs.map(d => if d.id == devA then d else d.copy(revoked = true))
+    assertEquals(Cutover.ensure(app).deviceId, devA)
+  }
+
+  test("DeviceRow.fromJson reads a device, a browser, and a row without the optional fields") {
+    def row(s: String) = DeviceRow.fromJson(ujson.read(s))
+    assertEquals(row("""{"id":"a","name":"Pixel 6","createdAt":1000,"lastSeenAt":2000,"revoked":false,"kind":"device","expiresAt":null}"""),
+      DeviceRow("a", false, false, "Pixel 6", 1000L, Some(2000L)))
+    assertEquals(row("""{"id":"b","name":"web","createdAt":1,"lastSeenAt":null,"revoked":true,"kind":"viewer"}"""),
+      DeviceRow("b", true, true, "web", 1L, None))
+    assertEquals(row("""{"id":"c"}"""), DeviceRow("c", false, false))
   }
 
   test("ensureCutover makes C over the listing, sends it, enters the required state, and is idempotent") {
@@ -520,7 +541,6 @@ class BlobAuthSuite extends munit.FunSuite:
     val app = App(devA, s)
     app.devs = Vector(DeviceRow(devA, false, false))
     val e = intercept[CutoverUnverified](Cutover.ensure(app))
-    assertEquals(e.getMessage, "切り替えの記録を確認できません。ほかの端末で同期してから再試行してください")
     assert(app.state.refused.contains(CutRef.of(fake)))
     assertEquals(app.nextSeq, 0L)
     assert(!app.state.required)
@@ -545,7 +565,6 @@ class BlobAuthSuite extends munit.FunSuite:
     app.devs = Vector(DeviceRow(devA, false, false))
     assert(app.state.lost)
     val e = intercept[CutoverUnverified](Cutover.ensure(app))
-    assert(e.getMessage.startsWith("切り替えの記録を確認できません"))
     assertEquals(app.nextSeq, 0L)
     assert(shown.rows.forall(_.stream != CutoverRecord.Stream))
     assert(app.state.lost && app.state.required && app.state.record.isEmpty)

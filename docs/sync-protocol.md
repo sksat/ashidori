@@ -40,7 +40,7 @@ check-ins that a user explicitly shares with their followers; see
     A web page served by the sync server must never handle `K` (or the
     recovery code): the operator controls that page and could change it to
     send the key home. See [What the server operator can see](#what-the-server-operator-can-see).
-  - **The web never receives `K`, the recovery code, or the blob authentication key.** The one exception to "only the app" is the **batch key**, and only after the user explicitly opted in with 「ブラウザでも見る」 and approved one browser: the app then seals the batch key (not `K`) to that browser (see [Browser viewers](#browser-viewers)).
+  - **The web never receives `K`, the recovery code, or the blob authentication key.** The one exception to "only the app" is the **batch key**, and only after the user explicitly opted in with 「ブラウザを登録」 and approved one browser: the app then seals the batch key (not `K`) to that browser (see [Browser viewers](#browser-viewers)).
   - It is shown once as a **recovery code**: Crockford base32 of `K` plus a 2-byte checksum, in groups of 4. The checksum only catches typing errors.
   - A new device receives `K` by the user entering the recovery code. Transfer by a QR code shown on an existing device is not implemented yet.
   - On Android it is stored wrapped by a non-exportable Android Keystore AES key.
@@ -280,7 +280,7 @@ fixed, and the deploy workflow refuses to deploy it.
 
 ## Browser viewers
 
-A browser can read the user's batches as a read-only **viewer**, after the user opted in with 「ブラウザでも見る」 in the app. The protocol, its values and its races are specified in [`design/browser-pairing-v1.md`](design/browser-pairing-v1.md); this section summarizes what the server and the clients must keep.
+A browser can read the user's batches as a read-only **viewer**, after the user opted in with 「ブラウザを登録」 in the app. The protocol, its values and its races are specified in [`design/browser-pairing-v1.md`](design/browser-pairing-v1.md); this section summarizes what the server and the clients must keep.
 
 - **What the browser receives**: the batch key only, sealed with HPKE (RFC 9180 base mode, DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, AES-256-GCM) to a temporary X25519 key the browser made, after the user compared four words (BIP-39 Japanese, from a transcript of every field of the attempt) on both sides, approved in the app and confirmed in the browser. Never `K`, the recovery code or the blob authentication key. The browser keeps the key in memory only, as a non-extractable `CryptoKey`; a reload starts a new pairing.
 - **Consequence the user accepts**: the batch key does not change, so the browser can read all past batches and every later batch sealed with it. The viewer's expiry only stops the server from serving; a key copied out stays usable after it. The app shows this on the approval screen.

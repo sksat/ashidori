@@ -1,5 +1,5 @@
 // The QR code of browser pairing (docs/design/browser-pairing-v1.md,
-// 「QR コード」): the app's 「ブラウザでも見る」 scans it instead of the user
+// 「QR コード」): the app's 「ブラウザを登録」 scans it instead of the user
 // typing the code. It carries the attempt and the commit c, so the app learns
 // c from this browser through the camera, not from the server:
 //

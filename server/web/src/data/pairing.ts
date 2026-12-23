@@ -1,5 +1,5 @@
 // The browser's side of pairing v1 (docs/design/browser-pairing-v1.md):
-// the browser shows a QR code (data/viewerqr.ts) that the app's 「ブラウザでも見る」
+// the browser shows a QR code (data/viewerqr.ts) that the app's 「ブラウザを登録」
 // scans, or its code, which the user types there instead; the QR code
 // carries the commit c to the app without the server. Both show the same
 // four words, the user approves in the app and presses

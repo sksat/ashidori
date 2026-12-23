@@ -387,7 +387,16 @@ trait CutoverSource:
   def aborts(e: Throwable): Boolean = false
 
 /** A device of the user as `GET /v1/devices` lists it. */
-final case class DeviceRow(id: String, revoked: Boolean, viewer: Boolean)
+final case class DeviceRow(id: String, revoked: Boolean, viewer: Boolean,
+                           name: String = "", createdAt: Long = 0L, lastSeenAt: Option[Long] = None)
+
+object DeviceRow:
+  /** Unknown or missing fields other than `id` never fail the listing. */
+  def fromJson(d: ujson.Value): DeviceRow =
+    def str(k: String) = d.obj.get(k).flatMap(_.strOpt)
+    def num(k: String) = d.obj.get(k).flatMap(_.numOpt).map(_.toLong)
+    DeviceRow(d("id").str, d.obj.get("revoked").exists(_.boolOpt.contains(true)), str("kind").contains("viewer"),
+      str("name").getOrElse(""), num("createdAt").getOrElse(0L), num("lastSeenAt"))
 
 /** What [[Cutover.ensure]] needs on top of [[CutoverSource]]. */
 trait CutoverEnv extends CutoverSource:
@@ -404,15 +413,19 @@ trait CutoverEnv extends CutoverSource:
     */
   def enqueue(plain: Array[Byte]): CutRef
 
-/** Some devices of the user have not shown that they write ASHM. */
-final class CutoverNotReady(val devices: Seq[String]) extends RuntimeException("すべての端末のアプリを更新してください")
+/** These devices of the user have not shown that they write ASHM: their app
+  * is old, they have not synced since it was updated, or they are no longer
+  * used. A revoked device does not count.
+  */
+final class CutoverNotReady(val devices: Seq[DeviceRow])
+    extends RuntimeException(s"${devices.size} device(s) have not shown that they write ASHM")
 
 /** A C exists or may exist (see [[BlobAuthState.cutSeen]]), but none could be
   * fetched and verified, so none is made: a server that hides the real C
   * could otherwise get a new one made over blobs it forged.
   */
 final class CutoverUnverified
-    extends RuntimeException("切り替えの記録を確認できません。ほかの端末で同期してから再試行してください")
+    extends RuntimeException("a cut-over record exists or may exist, but none could be verified")
 
 object Cutover:
   /** A fetched C for `ref`, checked: the listed SHA-256, ASHM under Ka in its
@@ -492,7 +505,7 @@ object Cutover:
           val now = env.state
           if now.cutSeen || listedCuts.nonEmpty then throw CutoverUnverified()
           val missing = env.devices().filter(d => !d.revoked && !d.viewer && d.id != env.selfId && !now.ashmFrom(d.id))
-          if missing.nonEmpty then throw CutoverNotReady(missing.map(_.id))
+          if missing.nonEmpty then throw CutoverNotReady(missing)
           val rec = CutoverRecord.fromListing(rows)
           val ref = env.enqueue(Crypto.gzip(CutoverRecord.encode(rec)))
           env.update(_.adopted(ref, rec).ashmAccepted(StreamKey(ref.deviceId, CutoverRecord.Stream), ref.seq))
