@@ -12,7 +12,7 @@
   },
   "dependencies": {
     "@hpke/core": "1.9.0",
-    "fflate": "0.8.2",
+    "fflate": "0.8.4",
     "hyparquet": "1.31.2",
     "maplibre-gl": "6.11.2",
     "pmtiles": "4.5.0"
