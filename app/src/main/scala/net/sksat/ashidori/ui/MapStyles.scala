@@ -104,7 +104,7 @@ object MapStyle:
   private def prefs = AshidoriApp.app.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
   /** Interactive map surfaces, each with its own remembered consent: the
-    * map tab, the period view and the venue picker of a stay.
+    * map tab and 「1日の記録」 (one surface), the period view and the venue picker of a stay.
     */
   val SurfaceMap = "map"
   val SurfacePeriod = "period"

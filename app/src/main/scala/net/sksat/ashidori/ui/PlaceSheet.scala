@@ -22,7 +22,6 @@ final class PlaceSheet(
     place: Place,
     visit: Option[Visit],
     onChanged: () => Unit,
-    onOpenDay: Option[java.time.LocalDate => Unit] = None,
     /** past visits to show as history (newest first) */
     visits: Seq[Visit] = Nil
 ):
@@ -44,14 +43,18 @@ final class PlaceSheet(
       val row = vbox(text(Instant.ofEpochMilli(vis.start).atZone(AshidoriApp.zone).format(dayFmt), 15f), caption(fmtDuration(vis.durationMs)))
       row.setMinimumHeight(dp(48))
       row.setBackgroundResource(android.R.drawable.list_selector_background)
-      onOpenDay.foreach { open =>
-        row.setOnClickListener { _ =>
-          dialog.dismiss()
-          open(Stats.localDate(vis.start, AshidoriApp.zone))
-        }
-      }
+      row.setOnClickListener(_ => openDay(vis.start))
       v.addView(row)
     v
+
+  /** The day of `t`, over the screen this sheet is on; back returns to the sheet. */
+  private def openDay(t: Long): Unit =
+    applyName(inSheet = false)
+    act.openDayFrom(dialog, Stats.localDate(t, AshidoriApp.zone), returned = () =>
+      // The place may have been edited there.
+      AshidoriApp.io.execute { () =>
+        AshidoriApp.db.places().find(_.id == place.id).foreach(p => act.runOnUiThread(() => showPlace(p)))
+      })
 
   def show(): Unit =
     visit.foreach(v => sub.setText(s"${fmt(v.start)} – ${fmt(v.end)}・${fmtDuration(v.durationMs)}"))
@@ -221,12 +224,7 @@ final class PlaceSheet(
         if cs.isEmpty then history.addView(caption("なし"))
         for c <- cs.take(20) do
           val r = padded(vbox(text(c.venueName, 15f), caption(fmt(c.time) + (if c.comment.nonEmpty then s"「${c.comment}」" else ""))), 0, 4)
-          onOpenDay.foreach { open =>
-            r.setOnClickListener { _ =>
-              dialog.dismiss()
-              open(Stats.localDate(c.time, AshidoriApp.zone))
-            }
-          }
+          r.setOnClickListener(_ => openDay(c.time))
           history.addView(r)
       }
     }

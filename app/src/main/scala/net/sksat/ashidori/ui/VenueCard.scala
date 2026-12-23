@@ -10,12 +10,14 @@ import net.sksat.ashidori.*
 import ashidori.core.*
 import Ui.*
 
-/** The sheet of a venue picked on the map tab's map: its icon, name,
+/** The sheet of a venue picked on the map of the map tab or of 「1日の記録」: its icon, name,
   * category and distance from the current position, and 「チェックイン」 to
   * the target the context gives ([[VenueCheckIn.target]]; with the stay
   * when it is a past one, 「チェックイン（12:14 の滞在）」; no button
-  * without a target), and 「訪れた日」 ([[VenueCard.VisitList]]). It lies
-  * over the day's sheet, which stays as it is underneath. Nothing is sent.
+  * without a target), and 「訪れた日」 ([[VenueCard.VisitList]]). In
+  * 「1日の記録」 it lies over the day's sheet, which stays as it is
+  * underneath. It stays open while a day opened from it is shown
+  * ([[suspend]], [[resume]]). Nothing is sent.
   *
   * `context`: the day view's selected stay, the stays of the day shown and
   * whether that is today. `onClose`: the sheet closed (the map's pick
@@ -39,7 +41,7 @@ final class VenueCard(act: MainActivity, context: () => VenueCard.Context, onClo
     b.setIconTint(android.content.res.ColorStateList.valueOf(color(attr.onTertiaryContainer)))
     b
   private val visitsButton = outlined("訪れた日")(toggleVisits())
-  private val visits = VenueCard.VisitList(act, d => { hide(); openDay(d) })
+  private val visits = VenueCard.VisitList(act, d => openDay(d))
 
   val view: LinearLayout =
     val texts = vbox(name, meta)
@@ -110,6 +112,22 @@ final class VenueCard(act: MainActivity, context: () => VenueCard.Context, onClo
       view.setVisibility(View.GONE)
       back.setEnabled(false)
       onClose()
+
+  /** Its screen is covered or left: it stays as it is, and back is not for it. */
+  def suspend(): Unit =
+    back.setEnabled(false)
+    visits.suspend()
+
+  /** Its screen is shown again. */
+  def resume(): Unit = if isOpen then
+    back.setEnabled(true)
+    refresh()
+    visits.resume()
+
+  /** Its screen is closed for good: nothing holds it any more. */
+  def destroy(): Unit =
+    visits.suspend()
+    back.remove()
 
   /** Checks in and closes the sheet at once: a second tap cannot check in again. */
   private def doCheckIn(): Unit =
@@ -205,10 +223,15 @@ object VenueCard:
       shownDays = Vector.empty
       view.setVisibility(View.GONE)
 
+    /** Not on screen: the work on its way ends, what is shown stays. */
+    def suspend(): Unit = gen.incrementAndGet()
+
+    /** On screen again: the days as they are now (some may have changed). */
+    def resume(): Unit = if view.getVisibility == View.VISIBLE then venueNow.foreach(read)
+
     def toggle(venue: LatLng): Unit =
       if view.getVisibility == View.VISIBLE then reset()
       else
-        val g = gen.incrementAndGet()
         venueNow = Some(venue)
         rows.removeAllViews()
         shownDays = Vector.empty
@@ -217,28 +240,32 @@ object VenueCard:
         none.setVisibility(View.GONE)
         failed.setVisibility(View.GONE)
         view.setVisibility(View.VISIBLE)
-        val live = () => gen.get == g
-        def post(a: Option[VisitDays.Answer], more: Boolean, trouble: Boolean): Unit =
-          act.runOnUiThread(() => if live() then fill(a, more, trouble))
-        VisitDays.exec.execute { () =>
-          if live() then
-            // Noting the record's changes failed: said once the runs end.
-            var trouble = !VisitDays.opened(() => !live())
-            post(VisitDays.query(venue), more = true, trouble = false)
-            // Runs until every day is built (or none could be), the list closed.
-            var skip = Set.empty[LocalDate]
-            var go = true
-            while live() && go do
-              VisitDays.run(VisitDays.RunDays, () => !live(), skip) match
-                case Some(r) =>
-                  skip ++= r.failed
-                  go = r.built > 0 && r.left > skip.size
-                  if r.built > 0 then post(VisitDays.query(venue), more = go, trouble = false)
-                case None =>
-                  trouble = true
-                  go = false
-            post(VisitDays.query(venue), more = false, trouble = trouble)
-        }
+        read(venue)
+
+    private def read(venue: LatLng): Unit =
+      val g = gen.incrementAndGet()
+      val live = () => gen.get == g
+      def post(a: Option[VisitDays.Answer], more: Boolean, trouble: Boolean): Unit =
+        act.runOnUiThread(() => if live() then fill(a, more, trouble))
+      VisitDays.exec.execute { () =>
+        if live() then
+          // Noting the record's changes failed: said once the runs end.
+          var trouble = !VisitDays.opened(() => !live())
+          post(VisitDays.query(venue), more = true, trouble = false)
+          // Runs until every day is built (or none could be), the list closed.
+          var skip = Set.empty[LocalDate]
+          var go = true
+          while live() && go do
+            VisitDays.run(VisitDays.RunDays, () => !live(), skip) match
+              case Some(r) =>
+                skip ++= r.failed
+                go = r.built > 0 && r.left > skip.size
+                if r.built > 0 then post(VisitDays.query(venue), more = go, trouble = false)
+              case None =>
+                trouble = true
+                go = false
+          post(VisitDays.query(venue), more = false, trouble = trouble)
+      }
 
     /** `a`: the answer (None: the index failed); `more`: days are still
       * being built; `trouble`: updating the index failed.

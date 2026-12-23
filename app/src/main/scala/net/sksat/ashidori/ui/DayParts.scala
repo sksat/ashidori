@@ -13,7 +13,7 @@ import net.sksat.ashidori.*
 import ashidori.core.*
 import Ui.*
 
-/** Parts of the day view: the date header, the summary row, the empty day
+/** Parts of 「1日の記録」: the date header, the summary row, the empty day
   * and the calendar.
   */
 object DayParts:
@@ -35,6 +35,10 @@ object DayParts:
       androidx.core.view.ViewCompat.addAccessibilityAction(h, "シートを畳む", (_, _) => { b().setState(B.STATE_COLLAPSED); true })
     h
 
+  /** A fling that is clearly sideways: to the next or the previous day (or period). */
+  def sideways(e1: android.view.MotionEvent, e2: android.view.MotionEvent, vx: Float, vy: Float)(using Context): Boolean =
+    e1 != null && math.abs(vx) > math.abs(vy) * 2 && math.abs(e2.getX - e1.getX) > dp(80)
+
   /** 「‹ 11月17日（月） ▾ ›」: the arrows move a day, the date opens the calendar. */
   final class DateHeader(c: Context, shift: Int => Unit, pick: () => Unit) extends LinearLayout(c):
     private given Context = c
@@ -54,11 +58,12 @@ object DayParts:
     date.setLayoutParams(weighted())
     date.setMinHeight(dp(48))
     ripple(date)
+    // TalkBack says the new day after an arrow.
+    date.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE)
     date.setOnClickListener(_ => pick())
     a11yRole(date, classOf[android.widget.Button])
     setOrientation(LinearLayout.HORIZONTAL)
     setGravity(Gravity.CENTER_VERTICAL)
-    setPadding(dp(8), 0, dp(8), 0)
     addView(prev)
     addView(date)
     addView(next)

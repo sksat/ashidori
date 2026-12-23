@@ -427,7 +427,7 @@ final class RegionSelectScreen(act: MainActivity) extends Screen:
       m.getUiSettings.setTiltGesturesEnabled(false)
       m.getUiSettings.setAttributionEnabled(false)
       m.getUiSettings.setLogoEnabled(false)
-      val (c, z) = TrackMap.all.headOption.flatMap(_.camera).map((p, z) => (p, math.min(z, 9.0))).getOrElse((LatLng(36.0, 138.5), 5.5))
+      val (c, z) = TrackMap.lastCamera.map((p, z) => (p, math.min(z, 9.0))).getOrElse((LatLng(36.0, 138.5), 5.5))
       m.setCameraPosition(CameraPosition.Builder().target(MLatLng(c.lat, c.lon)).zoom(z).build())
       m.setMinZoomPreference(4.0)
       loadStyle(m)

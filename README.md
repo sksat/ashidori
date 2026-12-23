@@ -13,7 +13,7 @@ APK は [Releases](https://github.com/sksat/ashidori/releases/latest) から入�
 
 <p>
   <img src="docs/images/overview.gif" width="240" alt="アプリの概要：地図、日の記録、日・週・月、ステータス">
-  <img src="docs/images/map.png" width="240" alt="マップ：日の経路と滞在">
+  <img src="docs/images/map.png" width="240" alt="マップ：現在地と今日の経路">
 </p>
 
 ## 機能
@@ -40,6 +40,8 @@ APK は [Releases](https://github.com/sksat/ashidori/releases/latest) から入�
   <img src="docs/images/regions.gif" width="240" alt="地域データを範囲で選んで取得し、地図を拡大">
   <img src="docs/images/base-maps.png" width="240" alt="地図の種類">
 </p>
+
+マップのタブは現在地と今日の経路を表示する。過去の日は、タイムラインや検索から「1日の記録」を開いて地図と一覧で確認する。
 
 地図には施設データ（OpenStreetMap から作った日本の施設）の店や駅を表示し、押すとチェックインできる。施設の検索は端末内で行い、「オンラインで検索」を押したときだけ OpenStreetMap のサーバに問い合わせる。
 

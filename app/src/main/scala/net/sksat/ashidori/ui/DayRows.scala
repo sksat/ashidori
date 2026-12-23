@@ -101,7 +101,7 @@ final class RailIcon(c: Context, item: DayItem, emoji: String, first: Boolean, l
   * Tapping an item selects it (`onSelect`, e.g. the map highlights it) and
   * shows what can be done under it: 編集 and 場所を見る. Edits apply at once
   * and can be taken back from the snackbar; `onChanged` redraws the day.
-  * Used by the map tab's sheet and the タイムライン feed.
+  * Used by 「1日の記録」 and the タイムライン feed.
   */
 final class DayRows(act: MainActivity, onChanged: DayTimeline => Unit, onSelect: Option[DayItem] => Unit = _ => ()):
   private given Ctx = act
@@ -240,7 +240,7 @@ final class DayRows(act: MainActivity, onChanged: DayTimeline => Unit, onSelect:
             actions.addView(actionChip(s"「$s」にする")(Edits.updatePlace(act, p.id, PlaceEdit.rename(p, s), Edits.renameMessage(s), () => changed(tl))))
           }
           actions.addView(actionChip("✎ 編集", "滞在先を選択")(act.push(VenuePicker(act, v, () => changed(tl)))))
-          actions.addView(actionChip("場所を見る")(PlaceSheet(act, p, Some(v), () => changed(tl), Some(d => act.openDay(d))).show()))
+          actions.addView(actionChip("場所を見る")(PlaceSheet(act, p, Some(v), () => changed(tl)).show()))
         }
         (stayEmoji(place), s"$name、${third.getText}")
       case DayItem.Move(_, l) =>

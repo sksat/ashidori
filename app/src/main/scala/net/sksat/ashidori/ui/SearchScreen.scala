@@ -14,7 +14,7 @@ import Ui.*
 /** Answers "when did I go to …?": places (by name, area or check-in venue)
   * with their visit history, check-ins, and dates typed as M/D.
   */
-final class SearchScreen(act: MainActivity) extends Screen:
+final class SearchScreen(act: MainActivity, restored: Option[String] = None) extends Screen:
   private given Ctx = act
   override val title = "記録を探す"
   private val Days = 180
@@ -25,6 +25,7 @@ final class SearchScreen(act: MainActivity) extends Screen:
   input.setSingleLine(true)
   input.setMinHeight(dp(56))
   input.setTextSize(17f)
+  restored.foreach(input.setText)
   private val status = caption("")
   private val results = vbox()
 
@@ -41,10 +42,24 @@ final class SearchScreen(act: MainActivity) extends Screen:
     def afterTextChanged(s: Editable): Unit = ()
   )
 
+  override def saved: Option[PushedScreen] = Some(PushedScreen.Search(input.getText.toString))
+
+  /** The record's [[TimelineRepo.revision]] the index was built from (None: not yet). */
+  private var indexed: Option[Long] = None
+  /** Opened to type (not opened again with its query). */
+  private var typing = restored.isEmpty
+
   override def onShow(): Unit =
-    input.requestFocus()
-    act.getSystemService(classOf[InputMethodManager]).showSoftInput(input, 0)
-    status.setText(s"直近${Days}日の記録を読み込み中…")
+    if typing then
+      typing = false
+      input.requestFocus()
+      act.getSystemService(classOf[InputMethodManager]).showSoftInput(input, 0)
+    // Back from a day: the results are still there, read again only after an edit.
+    val revision = TimelineRepo.revision
+    if !indexed.contains(revision) then load(revision)
+
+  private def load(revision: Long): Unit =
+    if indexed.isEmpty then status.setText(s"直近${Days}日の記録を読み込み中…")
     AshidoriApp.io.execute { () =>
       val today = LocalDate.now(AshidoriApp.zone)
       val visits = (0 until Days).flatMap(i => TimelineRepo.day(today.minusDays(i)).segments.collect { case v: Visit => v })
@@ -54,6 +69,7 @@ final class SearchScreen(act: MainActivity) extends Screen:
         visitsByPlace = visits.flatMap(v => v.placeId.map(_ -> v)).groupMap(_._1)(_._2).view.mapValues(_.sortBy(-_.start).toVector).toMap
         places = ps
         checkIns = cs
+        indexed = Some(revision)
         status.setText("")
         render()
       }
@@ -72,7 +88,7 @@ final class SearchScreen(act: MainActivity) extends Screen:
     padded(v, 16, 6)
 
   private def openPlace(p: Place): Unit =
-    PlaceSheet(act, p, None, () => render(), Some(act.openDay), visitsByPlace.getOrElse(p.id, Vector.empty)).show()
+    PlaceSheet(act, p, None, () => render(), visitsByPlace.getOrElse(p.id, Vector.empty)).show()
 
   private def fmtDay(t: Long) = Instant.ofEpochMilli(t).atZone(AshidoriApp.zone).format(dayFmt)
 
