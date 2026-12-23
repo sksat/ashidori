@@ -46,6 +46,8 @@ export interface UserListItem extends UserView {
   lastSeenAt: number | null;
   /** Blob bytes stored by the user's devices (what the quota counts, see accounts.ts). */
   storageBytes: number;
+  /** The user's own quota, or null for the default (USER_QUOTA_BYTES). */
+  quotaBytes: number | null;
   batchCount: number;
   /** Shared check-ins, tombstones included. */
   sharedCheckinCount: number;
@@ -93,6 +95,30 @@ export async function setUsername(db: D1Database, id: string, username: string):
   }
 }
 
+/**
+ * Validates `{quotaBytes}` and nothing else: a positive integer, or null for
+ * the default. Missing is an error, so that no typo returns a user to the
+ * default. Null (the return value) if invalid.
+ */
+export function parseQuota(body: unknown): { quotaBytes: number | null } | null {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) return null;
+  const keys = Object.keys(body);
+  if (keys.length !== 1 || keys[0] !== "quotaBytes") return null;
+  const { quotaBytes } = body as { quotaBytes: unknown };
+  if (quotaBytes === null) return { quotaBytes: null };
+  return typeof quotaBytes === "number" && Number.isSafeInteger(quotaBytes) && quotaBytes > 0 ? { quotaBytes } : null;
+}
+
+/**
+ * Sets the user's own quota, or returns the user to the default (null).
+ * Nothing is deleted when it is below the current usage: uploads are refused
+ * (507) until it is raised. Returns false if there is no such user.
+ */
+export async function setQuota(db: D1Database, id: string, quotaBytes: number | null): Promise<boolean> {
+  const row = await db.prepare("UPDATE users SET quota_bytes = ?2 WHERE id = ?1 RETURNING id").bind(id, quotaBytes).first();
+  return row !== null;
+}
+
 export async function getUser(db: D1Database, id: string): Promise<UserRow | null> {
   return db.prepare(`SELECT ${USER_COLUMNS} FROM users WHERE id = ?1`).bind(id).first<UserRow>();
 }
@@ -102,7 +128,7 @@ export async function listUsers(db: D1Database): Promise<UserListItem[]> {
     .prepare(
       `SELECT u.id, u.name, u.handle, u.email, u.status, u.created_at, u.created_by, u.disabled_at,
          COALESCE(SUM(d.id IS NOT NULL AND d.revoked_at IS NULL AND d.kind = 'device'), 0) AS device_count,
-         MAX(d.last_seen_at) AS last_seen_at, u.storage_bytes, u.batch_count, u.checkin_count
+         MAX(d.last_seen_at) AS last_seen_at, u.storage_bytes, u.quota_bytes, u.batch_count, u.checkin_count
        FROM users u LEFT JOIN devices d ON d.user_id = u.id
        GROUP BY u.id ORDER BY u.created_at, u.id`,
     )
@@ -111,6 +137,7 @@ export async function listUsers(db: D1Database): Promise<UserListItem[]> {
         device_count: number;
         last_seen_at: number | null;
         storage_bytes: number;
+        quota_bytes: number | null;
         batch_count: number;
         checkin_count: number;
       }
@@ -120,6 +147,7 @@ export async function listUsers(db: D1Database): Promise<UserListItem[]> {
     deviceCount: r.device_count,
     lastSeenAt: r.last_seen_at,
     storageBytes: r.storage_bytes,
+    quotaBytes: r.quota_bytes,
     batchCount: r.batch_count,
     sharedCheckinCount: r.checkin_count,
   }));

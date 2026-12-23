@@ -19,7 +19,7 @@ export function registrationMode(env: { REGISTRATION?: string }): RegistrationMo
 const GIB = 1024 * 1024 * 1024;
 
 export interface Limits {
-  /** Per user (or the legacy devices together): total blob bytes. */
+  /** Per user (or the legacy devices together): total blob bytes. The default; an admin may give a user a quota of their own (users.ts setQuota). */
   userQuotaBytes: number;
   /** Per user: number of batches. */
   userMaxBatches: number;

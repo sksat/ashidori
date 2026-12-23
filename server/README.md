@@ -34,7 +34,7 @@ Worker の変数（`wrangler.jsonc` の `vars`）は次のとおり。CI では 
 | `CF_ACCESS_AUD` | 空 | `/admin/*` を保護する Access アプリケーションの AUD Tag。空なら admin API を拒否する |
 | `ADMIN_EMAILS` | 空 | 管理者のメールアドレス（カンマ区切り）。空なら admin API を拒否する |
 | `REGISTRATION` | `admin` | 招待のない登録を許すか。`admin` は招待による登録のみ、`open` は招待がなくても誰でもアプリから登録できる。値が厳密に `open` のときだけ公開し、それ以外（空、`Open`、前後に空白のある値を含む）は `admin` として扱う |
-| `USER_QUOTA_BYTES` | 空（2 GiB） | 利用者ごとの blob の合計バイト数の上限 |
+| `USER_QUOTA_BYTES` | 空（2 GiB） | ユーザーごとの容量（blob の合計バイト数の上限）の既定値。管理ページで個別に設定したユーザーには、その値を使う |
 | `USER_MAX_BATCHES` | 空（200000） | 利用者ごとの暗号化したファイルの数の上限 |
 | `USER_MAX_DEVICES` | 空（50） | 利用者ごとに登録できるデバイス数の上限。失効したデバイスも数える |
 | `USER_MAX_SHARED_CHECKINS` | 空（5000） | 利用者ごとの共有チェックイン数の上限。共有を解除したもの（tombstone）も数える |
@@ -76,6 +76,7 @@ Worker の変数（`wrangler.jsonc` の `vars`）は次のとおり。CI では 
 - 使用量は D1 のカウンタ（`users` の `storage_bytes`・`batch_count`・`checkin_count` と、`server_usage`）に保持する。カウンタはトリガーで、データの追加と同じ文の中で更新する。判定はこの行を読むだけで、ファイルのサイズを毎回合計しない。
 - 新しいファイルは、スロットが空いていること、利用者のバイト数とファイル数、サーバ全体のバイト数をすべて 1 つの文で確かめて確定する。同時にアップロードしても上限を超えない。
 - 利用者の上限を超える PUT には `507 quota exceeded`、サーバ全体の上限を超える PUT には `507 server storage full` を返し、保存しない。保存済みのファイルの再送は上限に関係なく `200` を返す。
+- 管理者は、ユーザーの容量（バイト数の上限）を管理ページで個別に設定できる（`users` の `quota_bytes`。NULL は既定の `USER_QUOTA_BYTES`）。変更の後に確定するアップロードから適用する。使用量を下回る値にしてもデータは消えず、新しいファイルだけを `507 quota exceeded` で断る。個別の容量の合計が `MAX_TOTAL_BYTES` を超えてもよく、サーバ全体の上限は別に適用する。
 - デバイス数が上限に達していると、ペアリングコードでの登録に `409 too many devices` を返す。コードは消費しない。
 - 共有チェックインが上限に達していると、新しいエントリに `507 too many shared check-ins` を返す。既存のエントリの更新と共有の解除はできる。
 - admin ページの利用者一覧に使用量（`storageBytes`、`batchCount`、`sharedCheckinCount`）と容量に対する割合を表示する。
@@ -103,8 +104,9 @@ Worker の変数（`wrangler.jsonc` の `vars`）は次のとおり。CI では 
 | GET | `/admin/invites` | 招待の一覧（新しい順に 200 件。状態 `pending`・`used`・`expired`・`revoked`、作成者、作成日時、有効期限、使用した利用者） |
 | POST | `/admin/invites` | `{ttlDays?}`（1〜30、既定 7）→ `201 {id, code, expiresAt, link}`。コードを返すのはこのときだけである |
 | POST | `/admin/invites/:id/revoke` | 未使用の招待を取り消す。使用済みなら `409` |
-| GET | `/admin/users` | 利用者の一覧（ユーザ名 `username`、旧形式でユーザ名のない利用者の旧名 `legacyName`、メールアドレス（旧形式のみ）、状態、作成日時、作成の経路 `createdBy`（`self`、`invite:<招待の id>`、旧形式では管理者のメールアドレス）、失効していないデバイス数、デバイスの最終アクセス、使用量 `storageBytes`・`batchCount`・`sharedCheckinCount`） |
+| GET | `/admin/users` | 利用者の一覧（ユーザ名 `username`、旧形式でユーザ名のない利用者の旧名 `legacyName`、メールアドレス（旧形式のみ）、状態、作成日時、作成の経路 `createdBy`（`self`、`invite:<招待の id>`、旧形式では管理者のメールアドレス）、失効していないデバイス数、デバイスの最終アクセス、使用量 `storageBytes`・`batchCount`・`sharedCheckinCount`、個別の容量 `quotaBytes`（既定値なら null）） |
 | PATCH | `/admin/users/:id` | `{username}` でユーザ名を設定・変更する。使用済みなら `409 username taken` |
+| PUT | `/admin/users/:id/quota` | `{quotaBytes}` でユーザーの容量（バイト）を個別に設定する。`null` で既定値に戻す |
 | POST | `/admin/users/:id/pairing` | その利用者の端末を追加するペアリングコード → `{code, expiresAt}`。停止中の利用者には `409` |
 | POST | `/admin/users/:id/disable` | 利用者を停止する |
 | POST | `/admin/users/:id/enable` | 利用者を再開する |

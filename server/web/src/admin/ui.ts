@@ -45,6 +45,7 @@ export function errText(e: unknown): string {
   const known: Record<string, string> = {
     "username taken": "このユーザー名はすでに使われています。",
     "invalid username": "ユーザー名は英小文字・数字・_ の 3〜20 文字です。",
+    "invalid quotaBytes": "容量の値が正しくありません。",
     "user is disabled": "停止中のユーザーには発行できません。再開してから発行してください。",
     "invite already used": "この招待はすでに使われています。",
     "too many requests": "発行が続いたため、一時的に止めています。しばらくしてから再試行してください。",
@@ -208,7 +209,12 @@ export function askValue(
   input.addEventListener("blur", () => {
     if (touched) setErr(opts.check(input.value));
   });
-  input.addEventListener("input", () => (touched = true));
+  input.addEventListener("input", () => {
+    touched = true;
+    // A corrected value clears its error at once: clearing it on blur would
+    // move the buttons under the finger that is pressing one.
+    if (err.hasChildNodes() && opts.check(input.value) === null) setErr(null);
+  });
   const body = [h("div", null, h("label", { class: "flabel", for: fid }, opts.label), input, h("p", { class: "hint", id: `${fid}-hint` }, opts.hint), err)];
   return dialog({
     ...opts,
@@ -225,7 +231,7 @@ export function askValue(
         await opts.run(input.value);
       } catch (e) {
         // A server error about the value goes to the field, as a client one does.
-        if (e instanceof AdminError && (e.code === "username taken" || e.code === "invalid username")) {
+        if (e instanceof AdminError && ["username taken", "invalid username", "invalid quotaBytes"].includes(e.code)) {
           setErr(errText(e));
           input.focus();
           throw new FieldError();

@@ -69,6 +69,16 @@ export function adminCall(path: string, init: RequestInit = {}): Promise<Respons
   return call(path, { ...init, headers });
 }
 
+/** Sets a user's own quota as an admin (null: the default); returns the HTTP status. */
+export async function setQuota(userId: string, quotaBytes: number | null): Promise<number> {
+  const res = await adminCall(`/admin/users/${userId}/quota`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ quotaBytes }),
+  });
+  return res.status;
+}
+
 /**
  * A user as an admin created it before invites (POST /admin/users, removed):
  * named `name`, with `handle` as its username if given (else a legacy user

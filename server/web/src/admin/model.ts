@@ -139,7 +139,7 @@ export function activeBrowsers(all: AdminDevice[], now = Date.now()): Map<string
 }
 
 export const LIMIT_LABELS: Record<Settings["limits"][number]["name"], string> = {
-  USER_QUOTA_BYTES: "ユーザーごとの容量",
+  USER_QUOTA_BYTES: "ユーザーごとの容量（既定）",
   USER_MAX_BATCHES: "ユーザーごとのファイル数",
   USER_MAX_DEVICES: "ユーザーごとの端末数",
   USER_MAX_SHARED_CHECKINS: "ユーザーごとの共有チェックイン数",
@@ -152,6 +152,22 @@ export const isBytes = (name: string) => name.endsWith("_BYTES");
 export function limitOf(s: Settings, name: Settings["limits"][number]["name"]): number | null {
   return s.limits.find((l) => l.name === name)?.value ?? null;
 }
+
+/** The quota that applies to a user: their own, else the default; null if the default is invalid. */
+export const quotaOf = (u: AdminUser, s: Settings): number | null => u.quotaBytes ?? limitOf(s, "USER_QUOTA_BYTES");
+
+const GIB = 1024 ** 3;
+
+/** The quota field's text (GiB, up to 3 decimals) in bytes; null if invalid. */
+export function parseGib(raw: string): number | null {
+  const t = raw.normalize("NFKC").trim();
+  if (!/^\d{1,6}(\.\d{1,3})?$/.test(t)) return null;
+  const n = Math.round(Number(t) * GIB);
+  return n > 0 ? n : null;
+}
+
+/** Bytes as the quota field shows them. */
+export const gibText = (bytes: number): string => String(Number((bytes / GIB).toFixed(3)));
 
 /** Configuration problems that stop something, one sentence each (also the banner on every screen). */
 export function configProblems(s: Settings): string[] {
@@ -179,9 +195,8 @@ export function attention(users: AdminUser[], s: Settings): Attention[] {
   const maxUsers = limitOf(s, "MAX_USERS");
   if (s.registration.mode === "open" && maxUsers !== null && s.usage.userCount >= maxUsers)
     out.push({ text: `ユーザー数が上限（${fmtCount(maxUsers)} 人）に達したため、招待なしでは登録できません。`, to: "settings", level: "warn" });
-  const quota = limitOf(s, "USER_QUOTA_BYTES");
   for (const u of users) {
-    const p = percent(u.storageBytes, quota);
+    const p = percent(u.storageBytes, quotaOf(u, s));
     if (u.status === "active" && p !== null && p >= WARN_PERCENT)
       out.push({ text: `${nameOf(u)} の使用量が上限の ${p}% です。`, to: { user: u.id }, level: p >= 100 ? "bad" : "warn" });
   }

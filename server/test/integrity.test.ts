@@ -7,7 +7,7 @@ import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { COMMIT_DEADLINE_MS, legacyBlobKey, ORPHAN_MIN_AGE_MS } from "../src/batches";
 import worker, { maintenance } from "../src/index";
-import { authed, newDevice, putBatch, sha256Hex } from "./helpers";
+import { authed, newDevice, newUser, putBatch, setQuota, sha256Hex } from "./helpers";
 
 interface Gate {
   /** Resolves once the gated request has stored its object. */
@@ -118,6 +118,26 @@ describe("quota races", () => {
     expect(late.status).toBe(507);
     expect(await env.DB.prepare("SELECT storage_bytes, batch_count FROM users").first()).toEqual({ storage_bytes: 60, batch_count: 1 });
     expect(await slotObjects(a.deviceId, "fixes", 0)).toEqual([]);
+  });
+
+  it("an upload in flight commits against the user's quota at the commit, not at its start", async () => {
+    const a = await newUser("alice");
+    const g = gatedBucket();
+    const slow = putBatch(a.token, "fixes", 0, bytes(60, 1), undefined, { BLOBS: g.bucket });
+    await g.stored;
+    expect(await setQuota(a.userId, 50)).toBe(200);
+    g.release();
+    expect(await (await slow).json()).toEqual({ error: "quota exceeded" });
+    expect(await slotObjects(a.deviceId, "fixes", 0)).toEqual([]);
+    expect(await env.DB.prepare("SELECT storage_bytes FROM users WHERE id = ?1").bind(a.userId).first()).toEqual({ storage_bytes: 0 });
+  });
+
+  it("hold for many parallel uploads against a user's own quota", async () => {
+    const a = await newUser("alice");
+    expect(await setQuota(a.userId, 130)).toBe(200);
+    const rs = await Promise.all(Array.from({ length: 8 }, (_, i) => putBatch(a.token, "fixes", i, bytes(40, i + 1), undefined, { USER_QUOTA_BYTES: "60" })));
+    expect(rs.filter((r) => r.status === 201)).toHaveLength(3);
+    expect(rs.filter((r) => r.status === 507)).toHaveLength(5);
   });
 
   it("hold for many parallel uploads, for bytes and for the batch count", async () => {

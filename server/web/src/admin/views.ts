@@ -11,6 +11,7 @@ import {
   devicesOf,
   fmtBytes,
   fmtCount,
+  gibText,
   hourly,
   howRegistered,
   inviteLink,
@@ -22,7 +23,9 @@ import {
   nameOf,
   normalizeUsername,
   pairLink,
+  parseGib,
   percent,
+  quotaOf,
   remaining,
   sortUsers,
   type UserSort,
@@ -153,7 +156,6 @@ function notFound(v: View): HTMLElement {
 function users(v: View, d: Data): HTMLElement {
   const now = d.at;
   const s = d.settings;
-  const quota = limitOf(s, "USER_QUOTA_BYTES");
   const maxTotal = limitOf(s, "MAX_TOTAL_BYTES");
   const browsers = activeBrowsers(d.devices, now);
   const items = attention(d.users, s);
@@ -212,7 +214,7 @@ function users(v: View, d: Data): HTMLElement {
                 { section: "users", user: u.id },
                 h("span", { class: "adm-c adm-name" }, h("b", { class: u.username ? null : "muted" }, nameOf(u)), statusPill(u), hint ? h("small", { class: "muted anywhere" }, hint) : null),
                 h("span", { class: "adm-c" }, h("span", { class: "adm-k" }, "端末"), h("span", { class: "num" }, `アプリ ${u.deviceCount} · ブラウザ ${browsers.get(u.id) ?? 0}`)),
-                h("span", { class: "adm-c" }, h("span", { class: "adm-k" }, "使用量"), usage(u.storageBytes, quota)),
+                h("span", { class: "adm-c" }, h("span", { class: "adm-k" }, "使用量"), usage(u.storageBytes, quotaOf(u, s))),
                 h("span", { class: "adm-c" }, h("span", { class: "adm-k" }, "最終アクセス"), h("span", null, u.lastSeenAt === null ? "なし" : hourly(u.lastSeenAt, now).rel)),
                 icon("chevR", "adm-chev"),
               ),
@@ -295,7 +297,8 @@ function users(v: View, d: Data): HTMLElement {
 function userDetail(v: View, d: Data, u: AdminUser): HTMLElement {
   const now = d.at;
   const name = nameOf(u);
-  const quota = limitOf(d.settings, "USER_QUOTA_BYTES");
+  const quota = quotaOf(u, d.settings);
+  const own = u.quotaBytes != null;
   const active = u.status === "active";
   const hint = legacyHint(u);
 
@@ -312,6 +315,15 @@ function userDetail(v: View, d: Data, u: AdminUser): HTMLElement {
   pairBtn.addEventListener("click", () => issue(pairBtn, slot));
   const nameBtn = h("button", { class: "btn ghost", type: "button", id: "name-btn" }, u.username ? "ユーザー名を変更" : "ユーザー名を設定");
   nameBtn.addEventListener("click", () => void rename(v, u));
+  const quotaBtn = h("button", { class: "btn ghost sm", type: "button", id: "quota-btn" }, "容量を変更");
+  quotaBtn.addEventListener("click", () => void changeQuota(v, d, u));
+  const resetSlot = h("div", { class: "adm-slot" });
+  const resetBtn = h("button", { class: "btn ghost sm", type: "button", id: "quota-reset" }, "既定値に戻す");
+  resetBtn.addEventListener("click", () => void run(resetBtn, "変更中", resetSlot, async () => {
+      await api.setQuota(u.id, null);
+      await quotaChanged(v, u, null);
+      document.getElementById("quota-btn")?.focus();
+    }));
 
   const p = ui.pairing && ui.pairing.userId === u.id ? ui.pairing : null;
   const panel = p
@@ -344,6 +356,21 @@ function userDetail(v: View, d: Data, u: AdminUser): HTMLElement {
       { class: "adm-dl" },
       h("dt", null, "使用量"),
       h("dd", null, usage(u.storageBytes, quota), h("small", { class: "muted num" }, ` ファイル ${fmtCount(u.batchCount)}`)),
+      h("dt", null, "容量"),
+      h(
+        "dd",
+        null,
+        h(
+          "div",
+          { class: "adm-quota" },
+          h("span", { class: "num", id: "quota" }, quota !== null ? fmtBytes(quota) : "不正"),
+          own ? h("span", { class: "pill pri" }, "個別の設定") : h("span", { class: "pill off" }, "既定値"),
+          // A Worker before migration 0010 (after a rollback, with this page still open) has no such route.
+          u.quotaBytes !== undefined ? quotaBtn : null,
+          own ? resetBtn : null,
+        ),
+        resetSlot,
+      ),
       h("dt", null, "最終アクセス"),
       h("dd", null, lastSeen(u.lastSeenAt, now)),
       h("dt", null, "登録"),
@@ -532,6 +559,53 @@ async function rename(v: View, u: AdminUser): Promise<void> {
       : undefined,
   );
   await reload(v);
+}
+
+/** Says that the quota changed (null: to the default), with 「元に戻す」, and reloads. */
+async function quotaChanged(v: View, u: AdminUser, bytes: number | null): Promise<void> {
+  const before = u.quotaBytes ?? null;
+  const name = nameOf(u);
+  toast(bytes === null ? `${name} の容量を既定値に戻しました` : `${name} の容量を ${fmtBytes(bytes)} に変更しました`, {
+    label: "元に戻す",
+    run: async () => {
+      try {
+        await api.setQuota(u.id, before);
+        toast(`${name} の容量を元に戻しました`);
+      } catch {
+        toast("元に戻せませんでした。詳細で変更してください。");
+      }
+      await reload(v);
+      // The toast and its button go away.
+      document.getElementById("quota-btn")?.focus();
+    },
+  });
+  await reload(v);
+}
+
+async function changeQuota(v: View, d: Data, u: AdminUser): Promise<void> {
+  const std = limitOf(d.settings, "USER_QUOTA_BYTES");
+  const now = quotaOf(u, d.settings);
+  const value = now === null ? "" : gibText(now);
+  let after = 0;
+  const ok = await askValue({
+    title: `${nameOf(u)} の容量を変更`,
+    label: "容量（GiB）",
+    hint: `${std === null ? "" : `既定値は ${fmtBytes(std)} です。`}使用量より小さくすると、新しい記録を保存できなくなります。保存済みの記録は消えません。`,
+    value,
+    check: (x) => {
+      if (x.trim() === "") return "容量を入力してください。";
+      const n = parseGib(x);
+      if (n === null) return "0 より大きい数を、小数 3 桁までで入力してください。";
+      return u.quotaBytes != null && n === parseGib(value) ? "今の容量と同じです。" : null;
+    },
+    action: "変更",
+    busy: "変更中",
+    run: async (x) => {
+      after = parseGib(x)!;
+      await api.setQuota(u.id, after);
+    },
+  });
+  if (ok) await quotaChanged(v, u, after);
 }
 
 async function stop(v: View, u: AdminUser): Promise<void> {

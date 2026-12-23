@@ -212,6 +212,45 @@ describe("admin API: users", () => {
     expect(users[1]!.lastSeenAt).toBeNull();
   });
 
+  it("sets a user's own quota and returns it to the default: strict body, admins only, same origin", async () => {
+    const alice = await createUser("alice");
+    const bob = await createUser("bob");
+    const put = (body: unknown, id = alice, headers = {}) =>
+      adminCall(`/admin/users/${id}/quota`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", ...headers },
+        body: typeof body === "string" ? body : JSON.stringify(body),
+      });
+    const quotas = async () =>
+      Object.fromEntries(((await (await adminCall("/admin/users")).json()) as Array<{ id: string; quotaBytes: number | null }>).map((u) => [u.id, u.quotaBytes]));
+    const GIB5 = 5 * 1024 ** 3;
+    expect(await quotas()).toEqual({ [alice]: null, [bob]: null });
+
+    const ok = await put({ quotaBytes: GIB5 });
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toEqual({ id: alice, quotaBytes: GIB5 });
+    expect(await quotas()).toEqual({ [alice]: GIB5, [bob]: null });
+
+    for (const bad of [
+      {}, [], null, 5, { quotaBytes: 0 }, { quotaBytes: -1 }, { quotaBytes: 1.5 }, { quotaBytes: "5" }, { quotaBytes: true },
+      { quotaBytes: 2 ** 53 }, { quotabytes: 5 }, { quotaBytes: 5, username: "x" }, '{"quotaBytes":1e999}', "{",
+    ]) {
+      expect((await put(bad)).status, JSON.stringify(bad)).toBe(400);
+    }
+    expect((await put({ quotaBytes: 1 }, "nope")).status).toBe(404);
+    // Not by a device, nobody, or another origin.
+    const a = await newDevice("a", alice);
+    const as = (headers: Record<string, string>) =>
+      call(`/admin/users/${alice}/quota`, { method: "PUT", headers: { "Content-Type": "application/json", ...headers }, body: '{"quotaBytes":1}' });
+    expect((await as({ Authorization: `Bearer ${a.token}` })).status).toBe(401);
+    expect((await as({})).status).toBe(401);
+    expect((await put({ quotaBytes: 1 }, alice, { Origin: "https://evil.example" })).status).toBe(403);
+    expect(await quotas()).toEqual({ [alice]: GIB5, [bob]: null });
+
+    expect((await put({ quotaBytes: null })).status).toBe(200);
+    expect(await quotas()).toEqual({ [alice]: null, [bob]: null });
+  });
+
   it("issues pairing codes bound to a user", async () => {
     const alice = await createUser("alice");
     const res = await adminCall(`/admin/users/${alice}/pairing`, { method: "POST" });

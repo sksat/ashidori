@@ -164,8 +164,9 @@ All bodies are JSON unless noted. Errors are `{"error": "..."}` with a suitable 
 | GET | `/admin/invites` | admin | the 200 newest invites: `[{id, status: "pending" \| "used" \| "expired" \| "revoked", createdBy, createdAt, expiresAt, usedAt, user: {id, username} \| null, revokedAt}]` (status by D1's clock) |
 | POST | `/admin/invites` | admin | `{ttlDays?}` (1–30, default 7) → `201 {id, code, expiresAt, link}`, `link` = `https://<server>/pair#i=<code>`; the code is returned only here |
 | POST | `/admin/invites/:id/revoke` | admin | revoke an unused invite (again: no-op) → `{revoked: true}`; `409 {"error": "invite already used"}` |
-| GET | `/admin/users` | admin | list users: `{id, username, legacyName, email, status, createdAt, createdBy, disabledAt}` (`legacyName`: the earlier name of a legacy user without a username, else null; `createdBy`: `"self"`, `"invite:<id>"`, or a legacy admin's e-mail address) with usage (`deviceCount`, `lastSeenAt`, `storageBytes`, `batchCount`, `sharedCheckinCount`) |
+| GET | `/admin/users` | admin | list users: `{id, username, legacyName, email, status, createdAt, createdBy, disabledAt}` (`legacyName`: the earlier name of a legacy user without a username, else null; `createdBy`: `"self"`, `"invite:<id>"`, or a legacy admin's e-mail address) with usage (`deviceCount`, `lastSeenAt`, `storageBytes`, `batchCount`, `sharedCheckinCount`) and `quotaBytes` (the user's own byte quota; null: the default, `USER_QUOTA_BYTES`) |
 | PATCH | `/admin/users/:id` | admin | `{username}` → the user: sets the username of a legacy user, or changes one; `409 {"error": "username taken"}` |
+| PUT | `/admin/users/:id/quota` | admin | `{quotaBytes}` (a positive integer, or null for the default) → `{id, quotaBytes}`: the user's own byte quota; `400 {"error": "invalid quotaBytes"}` for anything else, a missing value included |
 | POST | `/admin/users/:id/pairing` | admin | → `{code, expiresAt}` for a device of that user (for example a legacy user without one) |
 | POST | `/admin/users/:id/disable`, `/admin/users/:id/enable` | admin | disable / enable a user |
 | GET | `/admin/devices` | admin | list all devices with their user (`userId`, `username`) |
@@ -266,7 +267,7 @@ fixed, and the deploy workflow refuses to deploy it.
 
 | Variable | Default | Limit |
 |---|---|---|
-| `USER_QUOTA_BYTES` | 2 GiB | blob bytes per user |
+| `USER_QUOTA_BYTES` | 2 GiB | blob bytes per user, unless an admin gave the user a quota of their own |
 | `USER_MAX_BATCHES` | 200 000 | batches per user |
 | `USER_MAX_DEVICES` | 50 | devices ever registered per user, revoked ones included |
 | `USER_MAX_SHARED_CHECKINS` | 5 000 | shared check-ins per user, unshared ones (tombstones) included |
@@ -275,6 +276,7 @@ fixed, and the deploy workflow refuses to deploy it.
 
 - Per-user limits count all the user's devices, revoked ones included (their data is kept). Legacy devices without a user share their data, so together they count as one user.
 - Usage is kept in counters that change in the same statement as the data, so a check reads one row instead of summing the user's batches.
+- An admin may give a user a byte quota of their own (`PUT /admin/users/:id/quota`), larger or smaller than the default. It applies to every upload that commits after the change. Below the current usage, nothing is deleted: stored batches can still be read and re-sent, and new ones get `507 quota exceeded`. The quotas may add up to more than `MAX_TOTAL_BYTES`, which still bounds the server.
 - The admin user list shows each user's usage; the admin page also shows the server totals.
 - Clients treat `quota exceeded` and `server storage full` as persistent: they show it to the user and do not retry with backoff; the next scheduled run tries again (for example after the admin raised the limit).
 
