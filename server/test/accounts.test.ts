@@ -26,6 +26,7 @@ import {
   putCheckin,
   register,
   selfRegister,
+  setQuota,
 } from "./helpers";
 
 interface Account {
@@ -358,6 +359,38 @@ describe("storage quota", () => {
     expect((await putBatch(a.token, "fixes", 2, bytes(32, 3), undefined, SMALL)).status).toBe(507);
     // The default quota is far larger.
     expect((await putBatch(a.token, "fixes", 2, bytes(32, 3))).status).toBe(201);
+  });
+
+  it("a user's own quota replaces the default for that user only, up or down, until it is returned to the default", async () => {
+    const alice = await newUser("alice");
+    const alice2 = await newDevice("alice-2", alice.userId);
+    const bob = await newUser("bob");
+    const put = (t: string, seq: number, n: number, limits: Partial<Cloudflare.Env> = SMALL) => putBatch(t, "fixes", seq, bytes(n, seq + 1), undefined, limits);
+    expect(await setQuota(alice.userId, 200)).toBe(200);
+    expect((await put(alice.token, 0, 90)).status).toBe(201);
+    expect((await put(alice2.token, 0, 90)).status).toBe(201);
+    expect(await (await put(alice.token, 1, 40)).json()).toEqual({ error: "quota exceeded" });
+    expect((await put(bob.token, 0, 101)).status).toBe(507);
+
+    // Below the usage (180): nothing is deleted, stored batches can be read and re-sent, new ones are refused.
+    expect(await setQuota(alice.userId, 50)).toBe(200);
+    expect((await put(alice.token, 1, 32)).status).toBe(507);
+    expect((await put(alice.token, 0, 90)).status).toBe(200);
+    expect((await authed(alice2.token, `/v1/batches/${alice.deviceId}/fixes/0`)).status).toBe(200);
+    expect(await env.DB.prepare("SELECT storage_bytes FROM users WHERE id = ?1").bind(alice.userId).first()).toEqual({ storage_bytes: 180 });
+
+    // Back to the default, which follows the variable.
+    expect(await setQuota(alice.userId, null)).toBe(200);
+    expect((await put(alice.token, 1, 32)).status).toBe(507);
+    expect((await put(alice.token, 1, 32, { USER_QUOTA_BYTES: "212" })).status).toBe(201);
+  });
+
+  it("the server-wide cap applies to a user whose own quota is larger", async () => {
+    const a = await newUser("alice");
+    expect(await setQuota(a.userId, 1000)).toBe(200);
+    const res = await putBatch(a.token, "fixes", 0, bytes(60), undefined, { MAX_TOTAL_BYTES: "50" });
+    expect(res.status).toBe(507);
+    expect(await res.json()).toEqual({ error: "server storage full" });
   });
 
   it("limits the number of batches", async () => {

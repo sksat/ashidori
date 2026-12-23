@@ -8,7 +8,7 @@ import { createPairingCode, listAllDevices, revokeDevice } from "./devices";
 import type { AppEnv } from "./env";
 import { createInvite, listInvites, parseInviteDays, revokeInvite } from "./invites";
 import { clientKey, edgeAllowed, hitRateLimit, RULES, selfRegistrationEdgeReady } from "./ratelimit";
-import { getUser, listUsers, parseUsernamePatch, setUserStatus, setUsername, UsernameTaken } from "./users";
+import { getUser, listUsers, parseQuota, parseUsernamePatch, setQuota, setUserStatus, setUsername, UsernameTaken } from "./users";
 import { jsonError, readJson, TooLarge } from "./util";
 import { type AssetsEnv, serve } from "./viewer";
 
@@ -73,6 +73,19 @@ admin.patch("/users/:id", async (c) => {
     if (e instanceof UsernameTaken) return jsonError(c, 409, "username taken");
     throw e;
   }
+});
+
+// `{quotaBytes}`: the user's own storage quota in bytes, or null for the
+// default (USER_QUOTA_BYTES). The server's total (MAX_TOTAL_BYTES) still
+// applies, so the quotas may add up to more than it.
+admin.put("/users/:id/quota", async (c) => {
+  const b = await body(c);
+  if ("error" in b) return jsonError(c, b.status, b.error);
+  const parsed = parseQuota(b.value);
+  if (!parsed) return jsonError(c, 400, "invalid quotaBytes");
+  const id = c.req.param("id");
+  if (!(await setQuota(c.env.DB, id, parsed.quotaBytes))) return jsonError(c, 404, "no such user");
+  return c.json({ id, quotaBytes: parsed.quotaBytes });
 });
 
 // A pairing code for a device of an existing user (for example a legacy

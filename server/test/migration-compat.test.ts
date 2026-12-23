@@ -8,7 +8,7 @@ import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { deleteExpiredRateLimits, hitRateLimit, RULES } from "../src/ratelimit";
 import { generatePairingCode, sha256Hex } from "../src/util";
-import { adminCall, authed, defaultUserId, issueAdminCode, newDevice, newToken, postJson, register, selfRegister } from "./helpers";
+import { adminCall, authed, defaultUserId, issueAdminCode, newDevice, newToken, newUser, postJson, putBatch, register, selfRegister, setQuota } from "./helpers";
 
 const HOUR = 3_600_000;
 const TEN_MIN = 10 * 60 * 1000;
@@ -155,5 +155,36 @@ describe("users of the Worker of migration 0005 (no usernames, no invites)", () 
     });
     expect(set.status).toBe(200);
     expect(await (await authed(token, "/v1/me")).json()).toEqual({ userId: user!.id, username: "pixel_owner" });
+  });
+});
+
+describe("a user's own quota and the Worker of migration 0009", () => {
+  /** The commit of that Worker (batches.ts), verbatim: it applies the default to every user. */
+  const oldCommit = (deviceId: string, userId: string, seq: number, size: number, quota: number) =>
+    env.DB.prepare(
+      `INSERT INTO batches (device_id, stream, seq, size, sha256, created_at, r2_key)
+       SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?8
+       WHERE EXISTS (SELECT 1 FROM devices WHERE id = ?1 AND revoked_at IS NULL AND user_id IS ?7)
+         AND CASE WHEN ?7 IS NULL THEN (SELECT legacy_storage_bytes FROM server_usage WHERE id = 1) ELSE (SELECT storage_bytes FROM users WHERE id = ?7) END + ?4 <= ?9
+         AND CASE WHEN ?7 IS NULL THEN (SELECT legacy_batch_count FROM server_usage WHERE id = 1) ELSE (SELECT batch_count FROM users WHERE id = ?7) END + 1 <= ?10
+         AND (SELECT total_bytes FROM server_usage WHERE id = 1) + ?4 <= ?11
+       ON CONFLICT (device_id, stream, seq) DO NOTHING
+       RETURNING cursor`,
+    )
+      .bind(deviceId, "fixes", seq, size, "0".repeat(64), 0, userId, `k${seq}`, quota, 100, 10_000)
+      .first<{ cursor: number }>();
+
+  it("that Worker keeps working on the new column, and the quota applies again after it", async () => {
+    const a = await newUser("alice");
+    expect(await setQuota(a.userId, 100)).toBe(200);
+    expect(await oldCommit(a.deviceId, a.userId, 0, 150, 200)).toEqual({ cursor: expect.any(Number) });
+    expect(await oldCommit(a.deviceId, a.userId, 1, 60, 200)).toBeNull();
+    expect(await env.DB.prepare("SELECT storage_bytes, quota_bytes FROM users WHERE id = ?1").bind(a.userId).first()).toEqual({ storage_bytes: 150, quota_bytes: 100 });
+    expect((await putBatch(a.token, "fixes", 1, new Uint8Array(32))).status).toBe(507);
+  });
+
+  it("the database itself refuses a quota that is not positive", async () => {
+    const a = await newUser("alice");
+    await expect(env.DB.prepare("UPDATE users SET quota_bytes = 0 WHERE id = ?1").bind(a.userId).run()).rejects.toThrow(/CHECK/);
   });
 });

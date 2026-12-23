@@ -17,6 +17,8 @@ export interface AdminUser {
   deviceCount: number;
   lastSeenAt: number | null;
   storageBytes: number;
+  /** The user's own quota; null: the default (USER_QUOTA_BYTES). Missing from a server before migration 0010, which cannot set one. */
+  quotaBytes?: number | null;
   batchCount: number;
   sharedCheckinCount: number;
 }
@@ -142,6 +144,7 @@ export const api = {
   createInvite: (ttlDays: number) => call<Issued & { id: string; link: string }>("/admin/invites", "POST", { ttlDays }),
   revokeInvite: (inviteId: string) => call<unknown>(`/admin/invites/${id(inviteId)}/revoke`, "POST"),
   setUsername: (userId: string, username: string) => call<AdminUser>(`/admin/users/${id(userId)}`, "PATCH", { username }),
+  setQuota: (userId: string, quotaBytes: number | null) => call<unknown>(`/admin/users/${id(userId)}/quota`, "PUT", { quotaBytes }),
   pairingCode: (userId: string) => call<Issued>(`/admin/users/${id(userId)}/pairing`, "POST"),
   disable: (userId: string) => call<unknown>(`/admin/users/${id(userId)}/disable`, "POST"),
   enable: (userId: string) => call<unknown>(`/admin/users/${id(userId)}/enable`, "POST"),

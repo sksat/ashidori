@@ -17,8 +17,7 @@ import {
   pairLink,
   percent,
   remaining,
-  sortUsers,
-} from "../src/admin/model";
+  sortUsers, gibText, parseGib, quotaOf } from "../src/admin/model";
 
 const H = 3_600_000;
 const D = 24 * H;
@@ -36,6 +35,7 @@ const user = (over: Partial<AdminUser>): AdminUser => ({
   deviceCount: 1,
   lastSeenAt: null,
   storageBytes: 0,
+  quotaBytes: null,
   batchCount: 0,
   sharedCheckinCount: 0,
   ...over,
@@ -159,6 +159,27 @@ describe("admin page: users", () => {
       "ユーザー名が未設定のユーザーがいます（Taro）。",
     ]);
     expect(items[2]!.to).toEqual({ user: "u1" });
+  });
+
+  it("judges each user by their own quota, else the default (1000 here)", () => {
+    const us = [
+      user({ id: "a", username: "raised", storageBytes: 850, quotaBytes: 2000 }),
+      user({ id: "b", username: "lowered", storageBytes: 850, quotaBytes: 500 }),
+      user({ id: "c", username: "near", storageBytes: 850 }),
+    ];
+    expect(attention(us, settings()).map((a) => [a.text, a.level])).toEqual([
+      ["lowered の使用量が上限の 170% です。", "bad"],
+      ["near の使用量が上限の 85% です。", "warn"],
+    ]);
+    expect(us.map((u) => quotaOf(u, settings()))).toEqual([2000, 500, 1000]);
+  });
+
+  it("reads the quota field in GiB", () => {
+    expect(parseGib("2")).toBe(2 * 1024 ** 3);
+    expect(parseGib(" 0.5 ")).toBe(512 * 1024 ** 2);
+    expect(parseGib("１０")).toBe(10 * 1024 ** 3);
+    for (const bad of ["", "0", "0.000", "-1", "1.2345", "1e3", "1,5", "abc", "9999999"]) expect(parseGib(bad), bad).toBeNull();
+    for (const t of ["2", "0.5", "12.345"]) expect(gibText(parseGib(t)!)).toBe(t);
   });
 
   it("puts configuration problems first, and on every screen", () => {

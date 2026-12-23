@@ -29,6 +29,7 @@ import {
   newUsername,
   OPEN,
   register,
+  setQuota,
   sha256Hex,
 } from "./helpers";
 
@@ -63,7 +64,7 @@ function limitsFor(seed: number) {
   return {
     USER_QUOTA_BYTES: bytes ? "300" : "5000",
     USER_MAX_BATCHES: bytes ? "50" : "4",
-    MAX_TOTAL_BYTES: bytes ? "700" : "1200",
+    MAX_TOTAL_BYTES: bytes ? "1000" : "1200",
     USER_MAX_SHARED_CHECKINS: "4",
     USER_MAX_DEVICES: "3",
     MAX_USERS: "6",
@@ -84,6 +85,9 @@ interface World {
   /** Server ids of shared check-ins seen in responses. */
   checkinIds: string[];
   rev: number;
+  /** Per user: the byte quotas in force since the last check, and the usage at that check. */
+  quotas: Map<string, Set<number>>;
+  bytes: Map<string, number>;
 }
 
 function req(token: string, path: string, init: RequestInit = {}): Promise<Response> {
@@ -127,7 +131,7 @@ function randomOp(rng: Rng, w: World, concurrent: boolean): Op {
   const userDev = () => rng.pick(w.devices.filter((d) => d.userId !== null).length ? w.devices.filter((d) => d.userId !== null) : w.devices);
   const kinds = [
     "put", "put", "put", "burst", "burst", "putSame", "revoke", "pair", "share", "share", "unshare", "unshareById",
-    "adminRemove", "follow", "unfollow", "toggleUser", "selfRegister",
+    "adminRemove", "follow", "unfollow", "toggleUser", "setQuota", "selfRegister",
     ...(concurrent ? [] : (["maintenance"] as const)),
   ] as const;
   const kind = rng.pick(kinds);
@@ -234,6 +238,18 @@ function randomOp(rng: Rng, w: World, concurrent: boolean): Op {
       const to = rng.pick(["disable", "enable"]);
       return { name: `${to} ${u.slice(0, 4)}`, run: () => adminCall(`/admin/users/${u}/${to}`, { method: "POST" }) };
     }
+    case "setQuota": {
+      // Below, near and above the default, also below what is already stored.
+      const u = rng.pick(w.users);
+      const q = rng.pick([null, 100, 600, 600]);
+      return {
+        name: `quota ${u.slice(0, 4)} ${q}`,
+        run: () => {
+          w.quotas.set(u, (w.quotas.get(u) ?? new Set()).add(q ?? Number(LIMITS.USER_QUOTA_BYTES)));
+          return setQuota(u, q);
+        },
+      };
+    }
     case "selfRegister": {
       const token = newToken();
       return {
@@ -281,21 +297,30 @@ function randomOp(rng: Rng, w: World, concurrent: boolean): Op {
 }
 
 /** The invariants; returns the violations (empty if none). */
-async function violations(): Promise<string[]> {
+async function violations(w: World): Promise<string[]> {
   const out: string[] = [];
   const { results: users } = await env.DB.prepare(
-    `SELECT u.id, u.storage_bytes, u.batch_count, u.checkin_count,
+    `SELECT u.id, u.storage_bytes, u.batch_count, u.checkin_count, u.quota_bytes,
        (SELECT COALESCE(SUM(b.size), 0) FROM batches b JOIN devices d ON d.id = b.device_id WHERE d.user_id = u.id) AS sum_bytes,
        (SELECT COUNT(*) FROM batches b JOIN devices d ON d.id = b.device_id WHERE d.user_id = u.id) AS n_batches,
        (SELECT COUNT(*) FROM shared_checkins p WHERE p.user_id = u.id) AS n_checkins,
        (SELECT COUNT(*) FROM devices d WHERE d.user_id = u.id) AS n_devices
      FROM users u`,
-  ).all<Record<string, number | string>>();
+  ).all<Record<string, number | string | null>>();
   for (const u of users) {
     if (u.storage_bytes !== u.sum_bytes) out.push(`user ${u.id}: storage_bytes ${u.storage_bytes} != ${u.sum_bytes}`);
     if (u.batch_count !== u.n_batches) out.push(`user ${u.id}: batch_count ${u.batch_count} != ${u.n_batches}`);
     if (u.checkin_count !== u.n_checkins) out.push(`user ${u.id}: checkin_count ${u.checkin_count} != ${u.n_checkins}`);
-    if ((u.sum_bytes as number) > Number(LIMITS.USER_QUOTA_BYTES)) out.push(`user ${u.id}: over the quota`);
+    // An admin may lower a quota below what is stored, so the usage may be over
+    // it; but it never grows beyond the largest quota in force meanwhile.
+    const id = u.id as string;
+    const sum = u.sum_bytes as number;
+    const now = (u.quota_bytes as number | null) ?? Number(LIMITS.USER_QUOTA_BYTES);
+    if (sum > (w.bytes.get(id) ?? 0) && sum > Math.max(now, ...(w.quotas.get(id) ?? []))) out.push(`user ${id}: grew over the quota`);
+    if (sum > now) reached.add("over a lowered quota");
+    if (u.quota_bytes !== null && sum > Number(LIMITS.USER_QUOTA_BYTES)) reached.add("over the default within a raised quota");
+    w.bytes.set(id, sum);
+    w.quotas.set(id, new Set([now]));
     if ((u.n_batches as number) > Number(LIMITS.USER_MAX_BATCHES)) out.push(`user ${u.id}: over the batch limit`);
     if ((u.n_checkins as number) > Number(LIMITS.USER_MAX_SHARED_CHECKINS)) out.push(`user ${u.id}: over the check-in limit`);
     if ((u.n_devices as number) > Number(LIMITS.USER_MAX_DEVICES)) out.push(`user ${u.id}: over the device limit`);
@@ -334,7 +359,7 @@ describe("counters and limits on random sequences", () => {
     const rng = prng(seed);
     LIMITS = limitsFor(seed);
     ENV = { ...OPEN, ...LIMITS };
-    const w: World = { devices: [], users: [], checkinIds: [], rev: 0 };
+    const w: World = { devices: [], users: [], checkinIds: [], rev: 0, quotas: new Map(), bytes: new Map() };
     for (const name of ["u1", "u2", "u3"]) {
       const userId = await createUser(name);
       w.users.push(userId);
@@ -357,7 +382,7 @@ describe("counters and limits on random sequences", () => {
         log.push(op.name);
         await op.run();
       }
-      const bad = await violations();
+      const bad = await violations(w);
       expect(bad, `seed ${seed}, step ${step}:\n${log.join("\n")}`).toEqual([]);
     }
   });
@@ -370,6 +395,8 @@ describe("counters and limits on random sequences", () => {
       "put:507 quota exceeded",
       "put:507 quota exceeded (batches)",
       "put:507 server storage full",
+      "over a lowered quota",
+      "over the default within a raised quota",
       "put:401 unauthorized",
       "share:507 too many shared check-ins",
       "unshare:507 too many shared check-ins",

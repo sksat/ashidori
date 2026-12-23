@@ -29,7 +29,7 @@
 // b/{deviceId}/{stream}/{seq 12 digits}; they were not moved.
 
 import type { Limits } from "./config";
-import { readUsage } from "./accounts";
+import { readUsage, type Usage } from "./accounts";
 import { D1_NOW_MS, toHex, randomBytes } from "./util";
 
 export const MAX_BLOB_BYTES = 8 * 1024 * 1024;
@@ -60,11 +60,11 @@ export type PutResult =
   | "expired";
 
 function checkUsage(
-  u: { storageBytes: number; batchCount: number; totalBytes: number },
+  u: Usage,
   size: number,
   limits: Limits,
 ): "quota exceeded" | "server full" | null {
-  if (u.storageBytes + size > limits.userQuotaBytes || u.batchCount + 1 > limits.userMaxBatches) return "quota exceeded";
+  if (u.storageBytes + size > (u.quotaBytes ?? limits.userQuotaBytes) || u.batchCount + 1 > limits.userMaxBatches) return "quota exceeded";
   if (u.totalBytes + size > limits.maxTotalBytes) return "server full";
   return null;
 }
@@ -124,6 +124,9 @@ export async function putBatch(
     "CASE WHEN ?7 IS NULL THEN (SELECT legacy_storage_bytes FROM server_usage WHERE id = 1) ELSE (SELECT storage_bytes FROM users WHERE id = ?7) END";
   const userBatches =
     "CASE WHEN ?7 IS NULL THEN (SELECT legacy_batch_count FROM server_usage WHERE id = 1) ELSE (SELECT batch_count FROM users WHERE id = ?7) END";
+  // The user's own quota, else the default. Read by the commit itself, so an
+  // upload never commits against a quota that an admin has already changed.
+  const userQuota = "COALESCE((SELECT quota_bytes FROM users WHERE id = ?7), ?9)";
   // One statement: slot uniqueness, the quota and the counters (triggers) are
   // decided together, and the attempt must not have expired (D1's clock at
   // this statement). The upload time is for display only (ordering is by
@@ -133,7 +136,7 @@ export async function putBatch(
       `INSERT INTO batches (device_id, stream, seq, size, sha256, created_at, r2_key)
        SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?8
        WHERE EXISTS (SELECT 1 FROM devices WHERE id = ?1 AND revoked_at IS NULL AND user_id IS ?7)
-         AND ${userBytes} + ?4 <= ?9
+         AND ${userBytes} + ?4 <= ${userQuota}
          AND ${userBatches} + 1 <= ?10
          AND (SELECT total_bytes FROM server_usage WHERE id = 1) + ?4 <= ?11
          AND ${D1_NOW_MS} - ?12 <= ?13

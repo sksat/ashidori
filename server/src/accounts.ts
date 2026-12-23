@@ -211,6 +211,8 @@ export async function sweepUnusedAccounts(db: D1Database, now: number, limit = 5
 export interface Usage {
   storageBytes: number;
   batchCount: number;
+  /** The user's own quota (migration 0010), or null for the default, USER_QUOTA_BYTES; always null for the legacy devices. */
+  quotaBytes: number | null;
   totalBytes: number;
   /** False if the device was deleted or revoked meanwhile. */
   deviceActive: boolean;
@@ -223,15 +225,23 @@ export async function readUsage(db: D1Database, userId: string | null, deviceId:
       `SELECT
          CASE WHEN ?1 IS NULL THEN s.legacy_storage_bytes ELSE (SELECT storage_bytes FROM users WHERE id = ?1) END AS storage_bytes,
          CASE WHEN ?1 IS NULL THEN s.legacy_batch_count ELSE (SELECT batch_count FROM users WHERE id = ?1) END AS batch_count,
+         (SELECT quota_bytes FROM users WHERE id = ?1) AS quota_bytes,
          s.total_bytes,
          EXISTS (SELECT 1 FROM devices WHERE id = ?2 AND revoked_at IS NULL) AS device_active
        FROM server_usage s WHERE s.id = 1`,
     )
     .bind(userId, deviceId)
-    .first<{ storage_bytes: number | null; batch_count: number | null; total_bytes: number; device_active: number }>();
+    .first<{
+      storage_bytes: number | null;
+      batch_count: number | null;
+      quota_bytes: number | null;
+      total_bytes: number;
+      device_active: number;
+    }>();
   return {
     storageBytes: row?.storage_bytes ?? 0,
     batchCount: row?.batch_count ?? 0,
+    quotaBytes: row?.quota_bytes ?? null,
     totalBytes: row?.total_bytes ?? 0,
     deviceActive: (row?.device_active ?? 0) === 1,
   };

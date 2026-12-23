@@ -142,6 +142,7 @@
 .kv .adm-dl { display: grid; grid-template-columns: 8em minmax(0, 1fr); gap: 8px 16px; margin: 0; }
 .adm-dl dt { color: var(--muted); }
 .adm-dl dd { margin: 0; min-width: 0; }
+.adm-quota { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 @media (max-width: 639px) { .kv .adm-dl { grid-template-columns: minmax(0, 1fr); gap: 0; } .adm-dl dd { margin-bottom: 8px; } }
 .adm-danger { border-color: var(--bad-c); border-width: 2px; }
 .adm-danger .zone { border-top: 0; }
